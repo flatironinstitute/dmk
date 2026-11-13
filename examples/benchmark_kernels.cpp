@@ -55,7 +55,7 @@ struct Config {
     int log_level = DMK_LOG_OFF;
     bool with_grad = false;
     dmk_eval_path eval_path = DMK_EVAL_PATH_CPU;
-    int gpu_device_id = 0;
+    int gpu_device_id = -1;
     long seed = 0;
     dmk::util::Distribution dist = dmk::util::Distribution::Uniform;
     bool equal_charges = false;
@@ -233,6 +233,27 @@ double l2_rel_err_gauged(const std::vector<Real> &a, const std::vector<Real> &b)
 // ---------------------------------------------------------------------------
 // DMK point tree
 // ---------------------------------------------------------------------------
+
+#ifdef DMK_GPU_OFFLOAD
+// Bound before the first CUDA call, which would otherwise open device 0. -1 picks by node-local rank.
+int bind_gpu(int requested) {
+    int n_dev = 0;
+    DMK_CHECK_CUDA(cudaGetDeviceCount(&n_dev));
+    int dev = requested;
+    if (dev < 0) {
+        int local_rank = 0;
+#ifdef DMK_HAVE_MPI
+        MPI_Comm node;
+        MPI_Comm_split_type(MYCOMM, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node);
+        MPI_Comm_rank(node, &local_rank);
+        MPI_Comm_free(&node);
+#endif
+        dev = local_rank % n_dev;
+    }
+    DMK_CHECK_CUDA(cudaSetDevice(dev));
+    return dev;
+}
+#endif
 
 // Page-locks a caller-owned output buffer. pdmk_tree_eval takes a host pointer, so the GPU path's
 // result copy is staged by the driver unless the caller's memory is already page-locked.
@@ -1698,7 +1719,7 @@ void print_usage(const char *argv0) {
               << "  -u dist               0=uniform (default), 1=lobed_sphere, 2=box_partial_facet, 3=graded_volume,\n"
               << "                        4=normal (sigma 1/12, centred)\n"
               << "  --equal-charges       Every charge 1/N, as the masses of particle codes (free-space)\n"
-              << "  --gpu-device n        CUDA device id when -p g (default 0)\n"
+              << "  --gpu-device n        CUDA device id when -p g (default: node-local rank)\n"
               << "  --pin                 Page-lock the input and potential buffers (GPU path: unstaged transfers)\n"
               << "  -h                    Help\n"
               << "\n"
@@ -1941,6 +1962,10 @@ int main(int argc, char *argv[]) {
         Config cfg = parse_args(argc, argv);
         if (cfg.equal_charges && cfg.use_periodic)
             throw std::runtime_error("--equal-charges is free-space only: a periodic sum needs neutral charges");
+#ifdef DMK_GPU_OFFLOAD
+        if (cfg.eval_path == DMK_EVAL_PATH_GPU || cfg.direct_path == DMK_EVAL_PATH_GPU)
+            cfg.gpu_device_id = bind_gpu(cfg.gpu_device_id);
+#endif
 
         if (cfg.solver == Solver::ESP) {
 #ifdef DMK_HAVE_MPI
