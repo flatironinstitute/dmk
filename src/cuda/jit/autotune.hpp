@@ -88,6 +88,10 @@ class JsonTuningCache {
 };
 
 std::filesystem::path default_tuning_cache_path();
+/// Contents of a tuning cache file, empty if it cannot be read.
+std::string read_tuning_cache(const std::filesystem::path &path);
+/// Serve lookups on `path` from `contents` rather than the file; only a `writer` appends new results to it.
+void preload_tuning_cache(const std::filesystem::path &path, const std::string &contents, bool writer);
 std::string current_cuda_device_key();
 bool env_flag_enabled(const char *name);
 std::vector<TuningParams> expand_grid(const std::vector<TuningParameter> &space);

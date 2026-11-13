@@ -7,6 +7,7 @@
 #include <dmk/logger.h>
 #include <dmk/nvtx_wrapper.h>
 
+#include "../jit/autotune.hpp"
 #include "metadata.hpp"
 
 #include <cstdlib>
@@ -159,6 +160,19 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKP
         cuda_helpers::pinned_free(stage.first, stage.second);
 
     copyTreeCounts<Real, DIM>(dev_tree, has_trg, out);
+}
+
+// Rank 0 reads the tuning cache once for the whole communicator and is its only writer.
+void share_tuning_cache(const sctl::Comm &comm) {
+    if (jit::env_flag_enabled("DMK_JIT_AUTOTUNE_DISABLE"))
+        return;
+    const auto path = jit::default_tuning_cache_path();
+    std::string contents = comm.Rank() == 0 ? jit::read_tuning_cache(path) : std::string();
+    sctl::Long size = contents.size();
+    comm.Bcast(&size, 1, 0);
+    contents.resize(size);
+    comm.Bcast(contents.data(), size, 0);
+    jit::preload_tuning_cache(path, contents, comm.Rank() == 0);
 }
 
 } // namespace
@@ -323,6 +337,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
     const cudaStream_t stream = 0;
     NvtxPass treeprof("build_tree", stream);
     selectDevice(comm, params.log_level, params.gpu_device_id);
+    share_tuning_cache(comm);
     n_src_local_ = r_src.Dim() / DIM;
     n_trg_local_ = r_trg.Dim() / DIM;
     const sctl::Long n_trg = n_trg_local_;
