@@ -75,9 +75,9 @@ struct Counts3Add {
 };
 
 /// n_boxes+1 threads: the tail slot is the scan's total. Leafness comes from the node's own
-/// attribute at one rank (nothing refined a node elsewhere); with several ranks the reduced flags
-/// were uploaded already and `attr` is null. The owned counts are the halo counts inside the
-/// owned node range, which is what adopt_device_tree used to copy on the host.
+/// attribute, which is the answer at one rank; with several ranks `globalize` replaces it. The
+/// owned counts are the halo counts inside the owned node range, which is what adopt_device_tree
+/// used to copy on the host.
 __global__ void k_pack_counts(const sctl::Long *__restrict__ halo, const sctl::Long *__restrict__ trg,
                               const Attr *__restrict__ attr, long n_boxes, long owned_begin, long owned_end,
                               Counts3 *__restrict__ out, unsigned char *__restrict__ leaf,
@@ -91,8 +91,7 @@ __global__ void k_pack_counts(const sctl::Long *__restrict__ halo, const sctl::L
         out[i] = {0, 0, 0};
         return;
     }
-    if (attr)
-        leaf[i] = attr[i].Leaf ? 1 : 0;
+    leaf[i] = attr[i].Leaf ? 1 : 0;
     const long h = halo[i];
     out[i] = {h, (i >= owned_begin && i < owned_end) ? h : 0, trg ? trg[i] : 0};
 }
@@ -909,6 +908,30 @@ __global__ void k_shift_halo(HaloArgs a, ShiftPwHalo *__restrict__ out) {
         dst.member[slot] = begin + lane - (int)a.eval_off[level];
 }
 
+template <typename Real>
+__global__ void k_node_status_local(const Attr *__restrict__ attr, const int *__restrict__ src_own, long n_boxes,
+                                    Real *__restrict__ pairs) {
+    const long i = blockIdx.x * (long)blockDim.x + threadIdx.x;
+    if (i >= n_boxes)
+        return;
+    pairs[2 * i] = attr[i].Leaf ? Real(0) : Real(1);
+    pairs[2 * i + 1] = Real(src_own[i]);
+}
+
+/// `pos` is the exclusive scan of how many reduced pairs each box holds.
+template <typename Real>
+__global__ void k_node_status_global(const Real *__restrict__ pairs, const sctl::Long *__restrict__ pos, long n_boxes,
+                                     unsigned char *__restrict__ leaf, int *__restrict__ src_global) {
+    const long i = blockIdx.x * (long)blockDim.x + threadIdx.x;
+    if (i >= n_boxes)
+        return;
+    const bool held = pos[i + 1] > pos[i];
+    const Real refined = held ? pairs[2 * pos[i]] : Real(0);
+    const Real under = held ? pairs[2 * pos[i] + 1] : Real(0);
+    leaf[i] = held && refined == Real(0);
+    src_global[i] = under < Real(1 << 30) ? (int)under : (1 << 30);
+}
+
 } // namespace
 
 std::size_t scan_scratch_bytes(long n_boxes) { return (std::size_t)(n_boxes + 1) * sizeof(ScanIn); }
@@ -934,18 +957,22 @@ void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out) {
     if (in.h_trg_cnt_owned)
         DMK_CHECK_CUDA(
             cudaMemcpyAsync(d_trg_in, in.h_trg_cnt_owned, nb * sizeof(sctl::Long), cudaMemcpyHostToDevice, 0));
-    if (in.h_is_global_leaf)
-        DMK_CHECK_CUDA(cudaMemcpyAsync(out.d_is_global_leaf, in.h_is_global_leaf, nb, cudaMemcpyHostToDevice, 0));
-
     auto *const d_cnt = reinterpret_cast<Counts3 *>(out.d_count_scan);
     PoolAlloc alloc;
-    k_pack_counts<<<(n_boxes + 1 + BLOCK - 1) / BLOCK, BLOCK>>>(
-        d_halo_in, in.h_trg_cnt_owned ? d_trg_in : nullptr, in.h_is_global_leaf ? nullptr : in.d_attr, n_boxes,
-        in.owned_begin, in.owned_end, d_cnt, out.d_is_global_leaf, d_depth);
+    k_pack_counts<<<(n_boxes + 1 + BLOCK - 1) / BLOCK, BLOCK>>>(d_halo_in, in.h_trg_cnt_owned ? d_trg_in : nullptr,
+                                                                in.d_attr, n_boxes, in.owned_begin, in.owned_end, d_cnt,
+                                                                out.d_is_global_leaf, d_depth);
     thrust::exclusive_scan(policy(alloc), d_cnt, d_cnt + n_boxes + 1, d_cnt, Counts3{0, 0, 0}, Counts3Add());
-    k_subtree_flags<DIM><<<grid, BLOCK>>>(in.d_mid, in.d_parent, in.d_child, in.d_nbr, d_cnt, out.d_is_global_leaf,
-                                          n_boxes, out.d_src_counts_with_halo, out.d_src_counts_owned,
-                                          out.d_trg_counts_owned, out.d_ifpwexp, d_depth);
+    const auto subtree_flags = [&] {
+        k_subtree_flags<DIM><<<grid, BLOCK>>>(in.d_mid, in.d_parent, in.d_child, in.d_nbr, d_cnt, out.d_is_global_leaf,
+                                              n_boxes, out.d_src_counts_with_halo, out.d_src_counts_owned,
+                                              out.d_trg_counts_owned, out.d_ifpwexp, d_depth);
+    };
+    subtree_flags();
+    if (in.globalize) { // the counts stand; the plane-wave flags follow the leafness over all ranks
+        in.globalize(out);
+        subtree_flags();
+    }
     k_eval_flags_offsets<DIM><<<grid, BLOCK>>>(in.d_parent, in.d_child, out.d_ifpwexp, out.d_src_counts_owned,
                                                out.d_trg_counts_owned, d_cnt, n_boxes, in.charge_dof, in.n_tables_up,
                                                in.dof_src, in.dof_trg, out.d_iftensprodeval, out.d_offsets,
@@ -1086,5 +1113,30 @@ DMK_INSTANTIATE_METADATA(double, 3)
 
 template void box_status<2>(const BoxStatusInputs<2> &, BoxStatusOutputs &);
 template void box_status<3>(const BoxStatusInputs<3> &, BoxStatusOutputs &);
+
+template <typename Real, int DIM>
+void node_status_local(const BoxStatusInputs<DIM> &in, const BoxStatusOutputs &out, Real *d_pairs) {
+    const long n = in.n_boxes;
+    k_node_status_local<Real><<<(n + BLOCK - 1) / BLOCK, BLOCK>>>(in.d_attr, out.d_src_counts_owned, n, d_pairs);
+}
+
+template <typename Real>
+void node_status_global(const Real *d_pairs, const sctl::Long *h_held, long n_boxes, BoxStatusOutputs &out) {
+    const std::size_t bytes = (n_boxes + 1) * sizeof(sctl::Long);
+    auto *const d_pos = static_cast<sctl::Long *>(dmk::cuda_helpers::pool_alloc(bytes, 0));
+    DMK_CHECK_CUDA(cudaMemcpyAsync(d_pos, h_held, n_boxes * sizeof(sctl::Long), cudaMemcpyHostToDevice, 0));
+    PoolAlloc alloc;
+    thrust::exclusive_scan(policy(alloc), d_pos, d_pos + n_boxes + 1, d_pos);
+    k_node_status_global<Real><<<(n_boxes + BLOCK - 1) / BLOCK, BLOCK>>>(d_pairs, d_pos, n_boxes, out.d_is_global_leaf,
+                                                                         out.d_src_counts_global);
+    dmk::cuda_helpers::pool_free(d_pos, bytes, 0);
+}
+
+template void node_status_local<float, 2>(const BoxStatusInputs<2> &, const BoxStatusOutputs &, float *);
+template void node_status_local<float, 3>(const BoxStatusInputs<3> &, const BoxStatusOutputs &, float *);
+template void node_status_local<double, 2>(const BoxStatusInputs<2> &, const BoxStatusOutputs &, double *);
+template void node_status_local<double, 3>(const BoxStatusInputs<3> &, const BoxStatusOutputs &, double *);
+template void node_status_global<float>(const float *, const sctl::Long *, long, BoxStatusOutputs &);
+template void node_status_global<double>(const double *, const sctl::Long *, long, BoxStatusOutputs &);
 
 } // namespace dmk::cuda::pt

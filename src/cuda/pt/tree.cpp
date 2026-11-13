@@ -10,6 +10,7 @@
 #include "../jit/autotune.hpp"
 #include "metadata.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 
@@ -92,6 +93,8 @@ void copyTreeCounts(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKP
     }
 }
 
+/// For debugging only: the device tree's topology as the host tree's AoS node arrays, which is what
+/// the tree dump reads. Nothing on the GPU path uses them.
 template <typename Real, int DIM>
 void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKPtTree<Real, DIM> &out) {
     constexpr int n_child = 1 << DIM;
@@ -242,10 +245,11 @@ struct DeviceMetadata {
         constexpr int nl = kMaxLevels;
         const std::size_t n = nb;
 
-        ints.reserve(n * (28 + stride) + 2 * (n + 1)); // the last n is the multi-rank global count
+        ints.reserve(n * (28 + stride) + 2 * (n + 1));
         bo.d_src_counts_with_halo = ints.take(n);
         bo.d_src_counts_owned = ints.take(n);
         bo.d_trg_counts_owned = ints.take(n);
+        bo.d_src_counts_global = ints.take(n);
         out.d_box_levels = ints.take(n);
         out.d_list1 = ints.take(n * stride);
         out.d_list1_count = ints.take(n);
@@ -388,10 +392,10 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
     {
         NvtxPass gprof("copy_tree_to_host", stream);
         sctl::Profile::Scoped profile("copy_tree_to_host", &comm);
-        // The AoS node arrays are only needed by the multi-rank node_status walk and by the tree
-        // dump; everything else on this path reads the device tree directly.
+        // The AoS node arrays are kept for debugging (the tree dump); everything else on this path
+        // reads the device tree directly.
         const bool want_dump = (params.debug_flags & DMK_DEBUG_DUMP_TREE) || util::env_is_set("DMK_DEBUG_DUMP_TREE");
-        if (comm.Size() > 1 || want_dump)
+        if (want_dump)
             copyTreeToHost<Real, DIM>(*dev_tree_, n_trg != 0, *tree_);
         else
             copyTreeCounts<Real, DIM>(*dev_tree_, n_trg != 0, *tree_);
@@ -404,72 +408,6 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         dev_tree_->OwnedRange(node_begin, node_end);
         tree_->adopt_device_tree(node_begin, node_end);
     }
-    if (comm.Size() > 1) { // box_status derives both on the device for a single rank
-        NvtxPass gprof("node_status", stream);
-        sctl::Profile::Scoped profile("node_status", &comm);
-        const auto &attr = tree_->GetNodeAttr();
-        const sctl::Long n_boxes = attr.Dim();
-        sctl::Vector<bool> leaf(n_boxes);
-#pragma omp parallel for schedule(static)
-        for (sctl::Long i = 0; i < n_boxes; ++i)
-            leaf[i] = attr[i].Leaf;
-
-        sctl::Vector<sctl::Long> under(n_boxes);
-        { // sources this rank owns under each box: a subtree's counts are one run in Morton order
-            const auto &nl = tree_->GetNodeLists();
-            const auto &cnt = tree_->r_src_cnt_with_halo;
-            constexpr int n_child = 1 << DIM;
-            sctl::ScratchBuf<sctl::Long> off(n_boxes + 1);
-            off[0] = 0;
-            for (sctl::Long i = 0; i < n_boxes; ++i)
-                off[i + 1] = off[i] + (i >= node_begin && i < node_end ? cnt[i] : 0);
-#pragma omp parallel for schedule(static)
-            for (sctl::Long i = 0; i < n_boxes; ++i) {
-                sctl::Long j = i; // the run ends at the next sibling of i or of its nearest ancestor with one
-                while (j > 0 && nl[j].p2n == n_child - 1)
-                    j = nl[j].parent;
-                const sctl::Long end = j > 0 ? off[nl[nl[j].parent].child[nl[j].p2n + 1]] : off[n_boxes];
-                under[i] = end - off[i];
-            }
-        }
-        { // reduced over every holder: refined here, and sources owned under
-            sctl::ScratchBuf<sctl::Long> ones(n_boxes);
-#pragma omp parallel for schedule(static)
-            for (sctl::Long i = 0; i < n_boxes; ++i)
-                ones[i] = 1;
-            dev_tree_->AddData("node_status", 2, sctl::Vector<sctl::Long>(n_boxes, ones.begin(), false));
-            sctl::Vector<sctl::Long> cnt;
-            const auto span = dev_tree_->Data("node_status", cnt);
-            SCTL_ASSERT_MSG(span.size() == 2 * (std::size_t)n_boxes, "pt::Tree: two values per box");
-            sctl::ScratchBuf<Real> v(2 * n_boxes);
-#pragma omp parallel for schedule(static)
-            for (sctl::Long i = 0; i < n_boxes; ++i) {
-                v[2 * i] = leaf[i] ? Real(0) : Real(1);
-                v[2 * i + 1] = (Real)under[i];
-            }
-            DMK_CHECK_CUDA(cudaMemcpy(span.data(), &v[0], 2 * n_boxes * sizeof(Real), cudaMemcpyHostToDevice));
-
-            dev_tree_->ReduceBroadcast("node_status");
-
-            sctl::Vector<sctl::Long> cnt2;
-            const auto out = dev_tree_->Data("node_status", cnt2);
-            sctl::ScratchBuf<Real> total(out.size());
-            if (out.size())
-                DMK_CHECK_CUDA(cudaMemcpy(&total[0], out.data(), out.size() * sizeof(Real), cudaMemcpyDeviceToHost));
-            sctl::ScratchBuf<sctl::Long> pos(n_boxes);
-            sctl::omp_par::scan(cnt2.begin(), pos.begin(), n_boxes, sctl::Long(0));
-#pragma omp parallel for schedule(static)
-            for (sctl::Long i = 0; i < n_boxes; ++i) {
-                // a node outside the exchange is a coarse fill node for another rank's subtree
-                const bool reached = cnt2[i] > 0;
-                leaf[i] = reached && total[2 * pos[i]] == Real(0);          // ranks that refined the node
-                under[i] = reached ? (sctl::Long)total[2 * pos[i] + 1] : 0; // owned sources under it, all ranks
-            }
-        }
-        tree_->is_global_leaf.Swap(leaf);
-        tree_->src_counts_global.Swap(under);
-    }
-
     const sctl::Long nb = tree_->n_boxes();
     const int stride = DMKPtTree<Real, DIM>::list1_stride();
     md_ = std::make_unique<DeviceMetadata<Real, DIM>>();
@@ -485,10 +423,21 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
             bi.d_child = lists.child.data();
             bi.d_nbr = lists.nbr.data();
             bi.d_attr = dev_tree_->NodeAttrs().data();
-            // Single rank: leafness is the node's own attribute, so box_status derives it and
-            // node_status above never ran.
-            bi.h_is_global_leaf =
-                comm.Size() > 1 ? reinterpret_cast<const unsigned char *>(&tree_->is_global_leaf[0]) : nullptr;
+            // A node another rank refined can be a leaf here, so with several ranks a box's
+            // (refined, owned sources under) is summed over every rank holding it.
+            if (comm.Size() > 1)
+                bi.globalize = [this, &comm, &bi, nb](BoxStatusOutputs &o) {
+                    NvtxPass gprof("node_status", 0);
+                    sctl::Profile::Scoped profile("node_status", &comm);
+                    sctl::Vector<sctl::Long> held(nb);
+                    std::fill_n(&held[0], nb, sctl::Long(1));
+                    dev_tree_->AddData("node_status", 2, held);
+                    sctl::Vector<sctl::Long> cnt;
+                    node_status_local<Real, DIM>(bi, o, dev_tree_->Data("node_status", cnt).data());
+                    dev_tree_->ReduceBroadcast("node_status");
+                    const auto pairs = dev_tree_->Data("node_status", cnt);
+                    node_status_global<Real>(pairs.data(), &cnt[0], nb, o);
+                };
             // Through the page-locked block: from pageable memory the runtime would first drain the
             // stream, which now holds the whole tree build.
             std::copy(&tree_->r_src_cnt_with_halo[0], &tree_->r_src_cnt_with_halo[0] + nb, md_->h_counts);
@@ -527,17 +476,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         NvtxPass gprof("device_metadata", stream);
         sctl::Profile::Scoped profile("device_metadata", &comm);
         auto &m = *md_;
-        if (nb && comm.Size() > 1) { // reduced across ranks, so not the device's own subtree sums
-            int *const d_global = m.ints.take(nb);
-            std::vector<int> global(nb);
-            for (long i = 0; i < nb; ++i)
-                global[i] = (int)tree_->src_counts_global[i];
-            DMK_CHECK_CUDA(cudaMemcpyAsync(d_global, global.data(), nb * sizeof(int), cudaMemcpyHostToDevice, 0));
-            DMK_CHECK_CUDA(cudaStreamSynchronize(0));
-            m.in.d_src_cnt_global = d_global;
-        } else {
-            m.in.d_src_cnt_global = m.bo.d_src_counts_owned;
-        }
+        m.in.d_src_cnt_global = comm.Size() > 1 ? m.bo.d_src_counts_global : m.bo.d_src_counts_owned;
 
         auto &mi = m.in;
         mi.d_mid = dev_tree_->NodeMID().data();

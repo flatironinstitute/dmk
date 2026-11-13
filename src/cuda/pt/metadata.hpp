@@ -12,6 +12,8 @@
 
 #include <cuda_runtime.h>
 
+#include <functional>
+
 namespace dmk::cuda::pt {
 
 /// Which self-correction constant a box gets. Mirrors the kernel switch in
@@ -45,14 +47,18 @@ enum OffsetKind {
 /// host. Reproduces DMKPtTree::accumulate_subtree_counts, compute_proxy_expansion_flags,
 /// compute_proxy_evaluation_flags and compute_data_offsets, so neither the neighbour list nor a
 /// level sweep is needed here. Owned counts are the halo counts restricted to the owned node range.
+struct BoxStatusOutputs;
+
 template <int DIM>
 struct BoxStatusInputs {
-    const sctl::Morton<DIM> *d_mid = nullptr;        ///< [n_boxes] device
-    const sctl::Long *d_parent = nullptr;            ///< [n_boxes] device
-    const sctl::Long *d_child = nullptr;             ///< [n_boxes*2^DIM] device
-    const sctl::Long *d_nbr = nullptr;               ///< [n_boxes*3^DIM] device
-    const device_tree::NodeAttr *d_attr = nullptr;   ///< [n_boxes] device; used when deriving leafness here
-    const unsigned char *h_is_global_leaf = nullptr; ///< [n_boxes] host; only when a reduction produced it
+    const sctl::Morton<DIM> *d_mid = nullptr;      ///< [n_boxes] device
+    const sctl::Long *d_parent = nullptr;          ///< [n_boxes] device
+    const sctl::Long *d_child = nullptr;           ///< [n_boxes*2^DIM] device
+    const sctl::Long *d_nbr = nullptr;             ///< [n_boxes*3^DIM] device
+    const device_tree::NodeAttr *d_attr = nullptr; ///< [n_boxes] device; leafness at this rank
+    /// With several ranks: once the subtree counts are in, replaces the leafness with the one over
+    /// every rank holding a box and fills `d_src_counts_global`; the plane-wave flags follow it.
+    std::function<void(BoxStatusOutputs &)> globalize;
     const sctl::Long *h_src_cnt_with_halo = nullptr; ///< [n_boxes] host, this box only
     const sctl::Long *h_trg_cnt_owned = nullptr;     ///< [n_boxes] host, this box only; null if no targets
     long owned_begin = 0;                            ///< the owned nodes are one contiguous range
@@ -71,6 +77,7 @@ struct BoxStatusOutputs {
     int *d_src_counts_with_halo = nullptr;
     int *d_src_counts_owned = nullptr;
     int *d_trg_counts_owned = nullptr;
+    int *d_src_counts_global = nullptr; ///< sources under a box on all ranks, saturating at 2^30; from globalize
     unsigned char *d_ifpwexp = nullptr;
     unsigned char *d_iftensprodeval = nullptr;
     long *d_count_scan = nullptr; ///< [3*(n_boxes+1)] exclusive scans of the three per-box counts
@@ -85,6 +92,16 @@ struct BoxStatusOutputs {
 /// plus a run-end lookup rather than the host's sweep from the deepest level up.
 template <int DIM>
 void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out);
+
+/// For `globalize`: each box's pair (refined at this rank, sources this rank owns under it), as the
+/// tree reduces it over the ranks holding the box.
+template <typename Real, int DIM>
+void node_status_local(const BoxStatusInputs<DIM> &in, const BoxStatusOutputs &out, Real *d_pairs);
+
+/// For `globalize`: from the reduced pairs, of which box i holds `h_held[i]` (0 or 1), a box is a
+/// leaf where no rank refined it. One holding none is a coarse fill node of another rank's subtree.
+template <typename Real>
+void node_status_global(const Real *d_pairs, const sctl::Long *h_held, long n_boxes, BoxStatusOutputs &out);
 
 /// The tree's node arrays, as the device already holds them, plus what box_status derived.
 /// `is_global_leaf` is deliberately separate from `attr`: leafness as the interaction lists define
