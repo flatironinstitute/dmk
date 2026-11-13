@@ -15,6 +15,7 @@
 #include <dmk/bessel.hpp>
 #include <dmk/cuda/helpers.hpp>
 #include <dmk/direct.hpp>
+#include <dmk/omp_wrapper.hpp>
 #include <dmk/testing.hpp>
 #include <dmk/util.hpp>
 
@@ -493,6 +494,33 @@ TEST_CASE_GENERIC("[GPU] 3d stresslet update_charges rejects a null normal", 1) 
     REQUIRE_MESSAGE(tree != nullptr, std::string(pdmk_last_error_message()));
     CHECK(pdmk_tree_update_charges(tree, &charges[0], nullptr) == DMK_ERR_INVALID_ARGUMENT);
     pdmk_tree_destroy(tree);
+}
+
+TEST_CASE_GENERIC("[GPU] tree calls restore the caller's OpenMP thread count", 1) {
+    constexpr int n_dim = 3, n_src = 2000;
+    sctl::Vector<double> r_src, r_trg, rnormal, charges;
+    dmk::util::init_test_data(n_dim, 1, n_src, 0, false, false, r_src, r_trg, rnormal, charges, 0);
+
+    pdmk_params params;
+    params.eps = 1e-3;
+    params.n_dim = n_dim;
+    params.kernel = DMK_LAPLACE;
+    params.log_level = 6;
+    params.eval_path = DMK_EVAL_PATH_GPU;
+
+    const int saved = MY_OMP_GET_MAX_THREADS();
+    MY_OMP_SET_NUM_THREADS(3);
+    const int requested = MY_OMP_GET_MAX_THREADS();
+    pdmk_tree tree = pdmk_tree_create(DMK_TEST_COMM_SELF, params, n_src, &r_src[0], &charges[0], nullptr, 0, nullptr);
+    REQUIRE_MESSAGE(tree != nullptr, std::string(pdmk_last_error_message()));
+    CHECK(MY_OMP_GET_MAX_THREADS() == requested);
+    CHECK(pdmk_tree_update_charges(tree, &charges[0], nullptr) == DMK_SUCCESS);
+    CHECK(MY_OMP_GET_MAX_THREADS() == requested);
+    std::vector<double> pot(n_src);
+    CHECK(pdmk_tree_eval(tree, pot.data(), nullptr) == DMK_SUCCESS);
+    CHECK(MY_OMP_GET_MAX_THREADS() == requested);
+    pdmk_tree_destroy(tree);
+    MY_OMP_SET_NUM_THREADS(saved);
 }
 
 TEST_CASE_GENERIC("[GPU] 3d DMK_NO_RESULT leaves the other point set unchanged", 1) {

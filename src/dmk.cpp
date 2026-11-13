@@ -70,6 +70,13 @@ struct pdmk_esp_plan_impl {
 
 namespace dmk {
 
+// OpenMP threads (especially active waiters) can sometimes slow GPU path unfortunately
+struct ScopedSingleThread {
+    const int caller_threads = MY_OMP_GET_MAX_THREADS();
+    explicit ScopedSingleThread(bool active = true) { MY_OMP_SET_NUM_THREADS(active ? 1 : caller_threads); }
+    ~ScopedSingleThread() { MY_OMP_SET_NUM_THREADS(caller_threads); }
+};
+
 namespace {
 std::string &last_error_buffer() {
     static thread_local std::string buf;
@@ -401,6 +408,7 @@ void pdmk_direct(dmk_communicator comm, const pdmk_params &params, int n_src, co
             return;
 #ifdef DMK_GPU_OFFLOAD
         if (params.eval_path == DMK_EVAL_PATH_GPU) {
+            const ScopedSingleThread thread_scope;
             cuda_helpers::ScopedDevice device_scope(params.gpu_device_id);
             cuda::direct_freespace<Real>(params, eval, n_src_global, r_global, charge_global, normal_global, n, r, pot);
             return;
@@ -450,6 +458,7 @@ void pdmk(dmk_communicator comm, const pdmk_params &params, int n_src, const T *
 
 #ifdef DMK_GPU_OFFLOAD
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
+        const ScopedSingleThread thread_scope;
         cuda::pt::Tree<T, DIM> tree(sctl_comm, params, r_src_vec, charge_vec, normal_vec, r_trg_vec);
         tree.eval();
         tree.desort_potentials(pot_src, pot_trg);
@@ -1776,6 +1785,7 @@ inline pdmk_tree pdmk_tree_create(dmk_communicator comm, const pdmk_params &para
 
 #ifdef DMK_GPU_OFFLOAD
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
+        const ScopedSingleThread thread_scope;
         if (params.n_dim == 2)
             return new pdmk_tree_impl{pdmk_tree_variant(std::make_unique<dmk::cuda::pt::Tree<Real, 2>>(
                                           sctl_comm, params, r_src_vec, charge_vec, normal_vec, r_trg_vec)),
@@ -1811,6 +1821,7 @@ inline void pdmk_tree_eval(pdmk_tree tree, Real *pot_src, Real *pot_trg) {
             constexpr bool is_gpu = false;
 #endif
             if constexpr (is_cpu || is_gpu) {
+                const ScopedSingleThread thread_scope(is_gpu);
                 const auto &comm = t->GetComm();
                 sctl::Profile::Scoped prof("pdmk_tree_eval", &comm);
                 nvtxRangePush("pdmk_tree_eval");
@@ -1838,6 +1849,7 @@ inline void pdmk_tree_update_charges(pdmk_tree tree, const Real *charge, const R
             constexpr bool is_gpu = false;
 #endif
             if constexpr (is_cpu || is_gpu) {
+                const ScopedSingleThread thread_scope(is_gpu);
                 t->update_charges(charge, normal);
             } else {
                 throw api_error(DMK_ERR_INVALID_ARGUMENT, "tree precision does not match update_charges precision");
