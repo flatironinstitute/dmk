@@ -69,6 +69,7 @@ struct Config {
     long n_trg = 0;
     int n_show_outliers = 0; // print top-N worst points per block to stderr (0 = off)
     std::string err_dump;    // per-point errors to <err_dump>_<set>.txt (empty = off)
+    dmk_eval_path direct_path = DMK_EVAL_PATH_CPU;
 
     // DMK only
     int n_per_leaf = 280;
@@ -412,106 +413,6 @@ void generate_local(int n_dim, int charge_dim, long n_src, long n_trg, dmk::util
     }
 }
 
-// Reference field at r_trg. eval_is_src says the evaluation points are this rank's leading sources,
-// which is how the periodic reference knows to drop the self term.
-template <typename Real>
-void run_direct(const Config &cfg, int n_dim, int charge_dim, const std::vector<Real> &r_src,
-                const std::vector<Real> &charges, const std::vector<Real> &normals, const std::vector<Real> &r_trg,
-                std::vector<Real> &pot, bool eval_is_src, int rank, int np) {
-    const int n_src_local = r_src.size() / n_dim;
-    int n_trg_local = r_trg.size() / n_dim;
-
-#ifdef DMK_HAVE_MPI
-    // Gather all sources to all ranks
-    int n_src_global = 0;
-    MPI_Allreduce(&n_src_local, &n_src_global, 1, MPI_INT, MPI_SUM, MYCOMM);
-
-    auto mpi_t = std::is_same_v<Real, float> ? MPI_FLOAT : MPI_DOUBLE;
-
-    std::vector<int> recv_cnts_r(np), recv_disp_r(np);
-    std::vector<int> recv_cnts_c(np), recv_disp_c(np);
-    std::vector<int> recv_cnts_n(np), recv_disp_n(np);
-    {
-        int send_cnt_r = n_src_local * n_dim;
-        int send_cnt_n = n_src_local * n_dim;
-        int send_cnt_c = n_src_local * charge_dim;
-        MPI_Allgather(&send_cnt_r, 1, MPI_INT, recv_cnts_r.data(), 1, MPI_INT, MYCOMM);
-        MPI_Allgather(&send_cnt_n, 1, MPI_INT, recv_cnts_n.data(), 1, MPI_INT, MYCOMM);
-        MPI_Allgather(&send_cnt_c, 1, MPI_INT, recv_cnts_c.data(), 1, MPI_INT, MYCOMM);
-        recv_disp_r[0] = recv_disp_c[0] = recv_disp_n[0] = 0;
-        for (int i = 1; i < np; ++i) {
-            recv_disp_r[i] = recv_disp_r[i - 1] + recv_cnts_r[i - 1];
-            recv_disp_n[i] = recv_disp_n[i - 1] + recv_cnts_n[i - 1];
-            recv_disp_c[i] = recv_disp_c[i - 1] + recv_cnts_c[i - 1];
-        }
-    }
-
-    const int src_base = recv_disp_r[rank] / n_dim;
-    std::vector<Real> glb_r_src(n_src_global * n_dim);
-    std::vector<Real> glb_normals(n_src_global * n_dim);
-    std::vector<Real> glb_charges(n_src_global * charge_dim);
-    MPI_Allgatherv(r_src.data(), n_src_local * n_dim, mpi_t, glb_r_src.data(), recv_cnts_r.data(), recv_disp_r.data(),
-                   mpi_t, MYCOMM);
-    MPI_Allgatherv(normals.data(), n_src_local * n_dim, mpi_t, glb_normals.data(), recv_cnts_n.data(),
-                   recv_disp_n.data(), mpi_t, MYCOMM);
-    MPI_Allgatherv(charges.data(), n_src_local * charge_dim, mpi_t, glb_charges.data(), recv_cnts_c.data(),
-                   recv_disp_c.data(), mpi_t, MYCOMM);
-#else
-    int n_src_global = n_src_local;
-    const int src_base = 0;
-    const auto &glb_r_src = r_src;
-    const auto &glb_charges = charges;
-    const auto &glb_normals = normals;
-#endif
-
-    // Convert sources to double for reference evaluation
-    std::vector<double> r_src_d(glb_r_src.begin(), glb_r_src.end());
-    std::vector<double> normals_d(glb_normals.begin(), glb_normals.end());
-    std::vector<double> charges_d(glb_charges.begin(), glb_charges.end());
-    std::vector<double> r_trg_d(r_trg.begin(), r_trg.end());
-
-    // Evaluate: each rank handles its own local targets
-    const auto eval_level = get_eval_type(cfg.kernel, cfg.with_grad);
-    const int kdim = dmk::get_kernel_output_dim(n_dim, cfg.kernel, eval_level);
-    std::vector<double> pot_d(n_trg_local * kdim, 0.0);
-
-    if (cfg.use_periodic) {
-        constexpr double L = 1.0; // the periodic cell is the tree's unit box
-        if (cfg.kernel == DMK_YUKAWA) {
-            // Absolutely convergent: sum free-space images out to exp(-lambda*n_img) ~ eps/100.
-            const int n_img = std::max(2, int(std::ceil(std::log(100.0 / cfg.eps) / cfg.fparam)));
-            if (rank == 0)
-                std::cout << "# verify: periodic Yukawa image sum, n_img=" << n_img << "\n" << std::flush;
-            dmk::pbc_ref::image_sum(n_dim, cfg.fparam, n_img, eval_level, n_src_global, r_src_d.data(),
-                                    charges_d.data(), L, n_trg_local, r_trg_d.data(), pot_d);
-        } else {
-            // The structure factor costs O(n_src * k_max^n_dim) to build and the real-space sum
-            // O(n_eval * n_src); at benchmark sizes the mode count dominates, so the split is kept
-            // low. Truncation stays at ~1e-12 either way (split * r_cut and k_max / 2 split fixed).
-            const double split = 6.0 / L;
-            if (rank == 0)
-                std::cout << "# verify: periodic Ewald reference for " << n_trg_local << " points\n" << std::flush;
-            dmk::pbc_ref::EwaldRef ewald(cfg.kernel, n_dim, n_src_global, r_src_d.data(), charges_d.data(), L, split);
-#pragma omp parallel for
-            for (int i = 0; i < n_trg_local; ++i) {
-                double p = 0.0, grad[3] = {0, 0, 0};
-                ewald.eval(&r_trg_d[size_t(i) * n_dim], eval_is_src ? src_base + i : -1, p, kdim > 1 ? grad : nullptr);
-                pot_d[size_t(i) * kdim] = p;
-                for (int d = 0; d + 1 < kdim; ++d)
-                    pot_d[size_t(i) * kdim + 1 + d] = grad[d];
-            }
-        }
-    } else {
-        const auto eval = dmk::get_direct_evaluator<double>(cfg.kernel, eval_level, n_dim, cfg.fparam);
-        dmk::parallel_direct_eval<double>(eval, n_src_global, r_src_d.data(), charges_d.data(), normals_d.data(),
-                                          n_trg_local, r_trg_d.data(), pot_d.data(), n_dim, kdim);
-    }
-
-    pot.resize(n_trg_local * kdim);
-    for (size_t i = 0; i < pot_d.size(); ++i)
-        pot[i] = pot_d[i];
-}
-
 template <typename Real>
 double run_dmk(pdmk_tree tree, Real *pot_src, Real *pot_trg) {
 #ifdef DMK_HAVE_MPI
@@ -589,6 +490,7 @@ void print_dmk_config_comment(const Config &cfg, int np, int n_threads, std::ost
        << "# n_show_outliers:      " << cfg.n_show_outliers << "\n"
        << "# log_level:            " << cfg.log_level << "\n"
        << "# eval_path:            " << cfg.eval_path << "\n"
+       << "# direct_path:          " << cfg.direct_path << "\n"
        << "# pin_host:             " << cfg.pin_host << "\n";
     if (cfg.solver == Solver::DMK)
         os << "# eps:                  " << cfg.eps << "\n"
@@ -654,6 +556,152 @@ pdmk_params make_tree_params(const Config &cfg) {
     if (cfg.kernel == DMK_YUKAWA)
         params.fparam = cfg.fparam;
     return params;
+}
+
+// Periodic reference at r_trg from every rank's sources, gathered here. eval_is_src says the evaluation points
+// are this rank's leading sources, which is how the reference knows to drop the self term.
+template <typename Real>
+std::vector<double> periodic_reference(const Config &cfg, int n_dim, int charge_dim, const std::vector<Real> &r_src,
+                                       const std::vector<Real> &charges, const std::vector<Real> &r_trg,
+                                       bool eval_is_src, int rank, int np) {
+    const int n_src_local = r_src.size() / n_dim;
+    const int n_trg_local = r_trg.size() / n_dim;
+
+#ifdef DMK_HAVE_MPI
+    int n_src_global = 0;
+    MPI_Allreduce(&n_src_local, &n_src_global, 1, MPI_INT, MPI_SUM, MYCOMM);
+
+    auto mpi_t = std::is_same_v<Real, float> ? MPI_FLOAT : MPI_DOUBLE;
+
+    std::vector<int> recv_cnts_r(np), recv_disp_r(np);
+    std::vector<int> recv_cnts_c(np), recv_disp_c(np);
+    {
+        int send_cnt_r = n_src_local * n_dim;
+        int send_cnt_c = n_src_local * charge_dim;
+        MPI_Allgather(&send_cnt_r, 1, MPI_INT, recv_cnts_r.data(), 1, MPI_INT, MYCOMM);
+        MPI_Allgather(&send_cnt_c, 1, MPI_INT, recv_cnts_c.data(), 1, MPI_INT, MYCOMM);
+        recv_disp_r[0] = recv_disp_c[0] = 0;
+        for (int i = 1; i < np; ++i) {
+            recv_disp_r[i] = recv_disp_r[i - 1] + recv_cnts_r[i - 1];
+            recv_disp_c[i] = recv_disp_c[i - 1] + recv_cnts_c[i - 1];
+        }
+    }
+
+    const int src_base = recv_disp_r[rank] / n_dim;
+    std::vector<Real> glb_r_src(n_src_global * n_dim);
+    std::vector<Real> glb_charges(n_src_global * charge_dim);
+    MPI_Allgatherv(r_src.data(), n_src_local * n_dim, mpi_t, glb_r_src.data(), recv_cnts_r.data(), recv_disp_r.data(),
+                   mpi_t, MYCOMM);
+    MPI_Allgatherv(charges.data(), n_src_local * charge_dim, mpi_t, glb_charges.data(), recv_cnts_c.data(),
+                   recv_disp_c.data(), mpi_t, MYCOMM);
+#else
+    int n_src_global = n_src_local;
+    const int src_base = 0;
+    const auto &glb_r_src = r_src;
+    const auto &glb_charges = charges;
+#endif
+
+    std::vector<double> r_src_d(glb_r_src.begin(), glb_r_src.end());
+    std::vector<double> charges_d(glb_charges.begin(), glb_charges.end());
+    std::vector<double> r_trg_d(r_trg.begin(), r_trg.end());
+
+    const auto eval_level = get_eval_type(cfg.kernel, cfg.with_grad);
+    const int kdim = dmk::get_kernel_output_dim(n_dim, cfg.kernel, eval_level);
+    std::vector<double> pot_d(n_trg_local * kdim, 0.0);
+
+    constexpr double L = 1.0; // the periodic cell is the tree's unit box
+    if (cfg.kernel == DMK_YUKAWA) {
+        // Absolutely convergent: sum free-space images out to exp(-lambda*n_img) ~ eps/100.
+        const int n_img = std::max(2, int(std::ceil(std::log(100.0 / cfg.eps) / cfg.fparam)));
+        if (rank == 0)
+            std::cout << "# verify: periodic Yukawa image sum, n_img=" << n_img << "\n" << std::flush;
+        dmk::pbc_ref::image_sum(n_dim, cfg.fparam, n_img, eval_level, n_src_global, r_src_d.data(), charges_d.data(), L,
+                                n_trg_local, r_trg_d.data(), pot_d);
+    } else {
+        // The structure factor costs O(n_src * k_max^n_dim) to build and the real-space sum
+        // O(n_eval * n_src); at benchmark sizes the mode count dominates, so the split is kept
+        // low. Truncation stays at ~1e-12 either way (split * r_cut and k_max / 2 split fixed).
+        const double split = 6.0 / L;
+        if (rank == 0)
+            std::cout << "# verify: periodic Ewald reference for " << n_trg_local << " points\n" << std::flush;
+        dmk::pbc_ref::EwaldRef ewald(cfg.kernel, n_dim, n_src_global, r_src_d.data(), charges_d.data(), L, split);
+#pragma omp parallel for
+        for (int i = 0; i < n_trg_local; ++i) {
+            double p = 0.0, grad[3] = {0, 0, 0};
+            ewald.eval(&r_trg_d[size_t(i) * n_dim], eval_is_src ? src_base + i : -1, p, kdim > 1 ? grad : nullptr);
+            pot_d[size_t(i) * kdim] = p;
+            for (int d = 0; d + 1 < kdim; ++d)
+                pot_d[size_t(i) * kdim + 1 + d] = grad[d];
+        }
+    }
+    return pot_d;
+}
+
+// Free-space reference at every rank's r_trg, in double: each rank sums its own sources' contribution at all
+// the evaluation points, and the sums are reduced back to the points' owners.
+template <typename Real>
+std::vector<double> freespace_reference(const Config &cfg, int n_dim, int charge_dim, const std::vector<Real> &r_src,
+                                        const std::vector<Real> &charges, const std::vector<Real> &normals,
+                                        const std::vector<Real> &r_trg, int rank, int np) {
+    const int n_eval = r_trg.size() / n_dim;
+    std::vector<int> n_eval_rank(np, n_eval);
+#ifdef DMK_HAVE_MPI
+    MPI_Allgather(&n_eval, 1, MPI_INT, n_eval_rank.data(), 1, MPI_INT, MYCOMM);
+    const dmk_communicator self = MPI_COMM_SELF;
+#else
+    const dmk_communicator self = nullptr;
+#endif
+    std::vector<int> cnt(np), dsp(np, 0);
+    for (int r = 0; r < np; ++r) {
+        cnt[r] = n_eval_rank[r] * n_dim;
+        if (r > 0)
+            dsp[r] = dsp[r - 1] + cnt[r - 1];
+    }
+    const int n_all = (dsp[np - 1] + cnt[np - 1]) / n_dim;
+    std::vector<double> r_all(size_t(n_all) * n_dim);
+    std::copy(r_trg.begin(), r_trg.end(), r_all.begin() + dsp[rank]);
+#ifdef DMK_HAVE_MPI
+    MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, r_all.data(), cnt.data(), dsp.data(), MPI_DOUBLE, MYCOMM);
+#endif
+
+    pdmk_params params = make_tree_params(cfg);
+    params.eval_path = cfg.direct_path;
+    const int kdim = dmk::get_kernel_output_dim(n_dim, cfg.kernel, params.eval_trg);
+    const bool with_normal = needs_normal(cfg.kernel);
+    const long n_src = r_src.size() / n_dim;
+    constexpr long chunk = 1 << 24;
+    std::vector<double> pot_all(size_t(n_all) * kdim, 0.0), part(pot_all.size());
+    for (long b = 0; b < n_src; b += chunk) {
+        const long n = std::min(chunk, n_src - b);
+        const std::vector<double> r(r_src.begin() + b * n_dim, r_src.begin() + (b + n) * n_dim);
+        const std::vector<double> q(charges.begin() + b * charge_dim, charges.begin() + (b + n) * charge_dim);
+        const std::vector<double> nrm =
+            with_normal ? std::vector<double>(normals.begin() + b * n_dim, normals.begin() + (b + n) * n_dim)
+                        : std::vector<double>{};
+        if (pdmk_direct(self, params, int(n), r.data(), q.data(), nrm.data(), n_all, r_all.data(), nullptr,
+                        part.data()) != DMK_SUCCESS)
+            throw std::runtime_error(std::string("pdmk_direct failed: ") + pdmk_last_error_message());
+        for (size_t i = 0; i < pot_all.size(); ++i)
+            pot_all[i] += part[i];
+    }
+
+#ifdef DMK_HAVE_MPI
+    for (int r = 0; r < np; ++r)
+        cnt[r] = n_eval_rank[r] * kdim;
+    MPI_Reduce_scatter(MPI_IN_PLACE, pot_all.data(), cnt.data(), MPI_DOUBLE, MPI_SUM, MYCOMM);
+#endif
+    pot_all.resize(size_t(n_eval) * kdim);
+    return pot_all;
+}
+
+template <typename Real>
+void run_direct(const Config &cfg, int n_dim, int charge_dim, const std::vector<Real> &r_src,
+                const std::vector<Real> &charges, const std::vector<Real> &normals, const std::vector<Real> &r_trg,
+                std::vector<Real> &pot, bool eval_is_src, int rank, int np) {
+    const std::vector<double> pot_d =
+        cfg.use_periodic ? periodic_reference(cfg, n_dim, charge_dim, r_src, charges, r_trg, eval_is_src, rank, np)
+                         : freespace_reference(cfg, n_dim, charge_dim, r_src, charges, normals, r_trg, rank, np);
+    pot.assign(pot_d.begin(), pot_d.end());
 }
 
 // Direct reference at the first n_direct source positions, and at target positions if requested.
@@ -1596,6 +1644,7 @@ enum {
     OPT_DEVICE,
     OPT_EQUAL_CHARGES,
     OPT_ERR_DUMP,
+    OPT_DIRECT_PATH,
 };
 
 static const struct option long_opts[] = {
@@ -1618,6 +1667,7 @@ static const struct option long_opts[] = {
     {"device", no_argument, nullptr, OPT_DEVICE},
     {"equal-charges", no_argument, nullptr, OPT_EQUAL_CHARGES},
     {"err-dump", required_argument, nullptr, OPT_ERR_DUMP},
+    {"direct-path", required_argument, nullptr, OPT_DIRECT_PATH},
     {nullptr, 0, nullptr, 0},
 };
 
@@ -1661,6 +1711,7 @@ void print_usage(const char *argv0) {
               << "  -O n_outliers         Print top-N worst points per block to stderr (default 0 = off)\n"
               << "  --err-dump prefix     Write each compared point's |error| and |reference| to\n"
               << "                        <prefix>_src.txt (and _trg.txt); quantiles are always printed\n"
+              << "  --direct-path c|g     Where the free-space reference runs: (c)pu or (g)pu (default c)\n"
               << "\n"
               << "--solver dmk only:\n"
               << "  -n n_per_leaf         DMK leaf size (default 280)\n"
@@ -1812,6 +1863,13 @@ Config parse_args(int argc, char *argv[]) {
             break;
         case OPT_ERR_DUMP:
             cfg.err_dump = optarg;
+            break;
+        case OPT_DIRECT_PATH:
+            if (optarg[0] != 'c' && optarg[0] != 'g') {
+                std::cerr << "Unknown direct path: " << optarg << " (expected c or g)\n";
+                std::exit(1);
+            }
+            cfg.direct_path = optarg[0] == 'g' ? DMK_EVAL_PATH_GPU : DMK_EVAL_PATH_CPU;
             break;
         case OPT_BENCH_UPDATE_CHARGES:
             cfg.bench_update_charges = true;
