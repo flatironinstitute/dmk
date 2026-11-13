@@ -45,13 +45,13 @@ struct Config {
     Solver solver = Solver::DMK;
 
     // Shared
-    int n_src = 100'000;
+    long n_src = 100'000;
     int n_dim = 3;
     char prec = 'f';
     dmk_ikernel kernel = DMK_LAPLACE;
     double fparam = 6.0;
     int n_runs = 100;
-    int n_direct = 10'000;
+    long n_direct = 10'000;
     int log_level = DMK_LOG_OFF;
     bool with_grad = false;
     dmk_eval_path eval_path = DMK_EVAL_PATH_CPU;
@@ -66,7 +66,7 @@ struct Config {
     bool use_periodic = false;
 
     // DMK and direct
-    int n_trg = 0;
+    long n_trg = 0;
     int n_show_outliers = 0; // print top-N worst points per block to stderr (0 = off)
     std::string err_dump;    // per-point errors to <err_dump>_<set>.txt (empty = off)
 
@@ -117,9 +117,9 @@ struct ErrorMetrics {
     double max_rel;
 };
 
-inline int local_count(int n, int np, int r) { return n / np + (r < (n % np) ? 1 : 0); }
+inline long local_count(long n, int np, int r) { return n / np + (r < n % np ? 1 : 0); }
 
-TimingResult make_timing(double elapsed, int n_total, int n_per_rank, int n_threads) {
+TimingResult make_timing(double elapsed, long n_total, int n_per_rank, int n_threads) {
     return {elapsed, n_total / elapsed, n_per_rank / elapsed, n_per_rank / elapsed / n_threads};
 }
 
@@ -384,54 +384,32 @@ void print_outliers(const std::vector<Real> &computed, const std::vector<Real> &
        << ") min=" << (nn_all.empty() ? 0.0 : nn_all.front()) << " median=" << med(nn_all) << "\n";
 }
 
-// periodic: init_test_data's charges are not neutral, and a periodic lattice sum needs them to be,
-// so the per-component mean is removed before the sources are handed out, and init_test_data's
-// fixed corner sources are left out, since 0 and 1 - eps are periodic images of each other.
+// Each rank draws its own points from seed + rank. periodic: init_test_data's charges are not neutral, and a
+// periodic lattice sum needs them to be, so the global per-component mean is removed, and the fixed corner
+// sources are left out, since 0 and 1 - eps are periodic images of each other.
 template <typename Real>
-void generate_and_scatter(int n_dim, int charge_dim, size_t n_src, size_t n_trg, dmk::util::Distribution dist,
-                          std::vector<Real> &r_src, std::vector<Real> &r_trg, std::vector<Real> &charges,
-                          std::vector<Real> &normals, long seed, bool periodic, bool equal_charges, int rank, int np) {
-    std::vector<Real> r_src_all, r_trg_all, charges_all, normals_all;
-
-    if (rank == 0) {
-        dmk::util::init_test_data(n_dim, charge_dim, int(n_src), int(n_trg), dist, !periodic, r_src_all, r_trg_all,
-                                  normals_all, charges_all, seed);
-        if (equal_charges)
-            std::fill(charges_all.begin(), charges_all.end(), Real(1.0 / n_src));
-        if (periodic)
-            for (int c = 0; c < charge_dim; ++c) {
-                double mean = 0.0;
-                for (size_t i = 0; i < n_src; ++i)
-                    mean += charges_all[i * charge_dim + c];
-                mean /= n_src;
-                for (size_t i = 0; i < n_src; ++i)
-                    charges_all[i * charge_dim + c] -= Real(mean);
-            }
-    }
-
+void generate_local(int n_dim, int charge_dim, long n_src, long n_trg, dmk::util::Distribution dist,
+                    std::vector<Real> &r_src, std::vector<Real> &r_trg, std::vector<Real> &charges,
+                    std::vector<Real> &normals, long seed, bool periodic, bool equal_charges, int rank, int np) {
+    const long n_src_local = local_count(n_src, np, rank), n_trg_local = local_count(n_trg, np, rank);
+    if (std::max(n_src_local, n_trg_local) > std::numeric_limits<int>::max())
+        throw std::runtime_error("more than 2^31 - 1 points on one rank");
+    dmk::util::init_test_data(n_dim, charge_dim, int(n_src_local), int(n_trg_local), dist, !periodic && rank == 0,
+                              r_src, r_trg, normals, charges, seed + rank);
+    if (equal_charges)
+        std::fill(charges.begin(), charges.end(), Real(1.0 / n_src));
+    if (periodic) {
+        std::vector<double> sum(charge_dim, 0.0);
+        for (long i = 0; i < n_src_local; ++i)
+            for (int c = 0; c < charge_dim; ++c)
+                sum[c] += charges[i * charge_dim + c];
 #ifdef DMK_HAVE_MPI
-    const auto mpi_t = std::is_same_v<Real, float> ? MPI_FLOAT : MPI_DOUBLE;
-    auto scatter = [&](const std::vector<Real> &src_all, std::vector<Real> &dst_local, size_t n_total, int stride) {
-        std::vector<int> counts(np), displs(np);
-        for (int i = 0; i < np; ++i)
-            counts[i] = local_count(n_total, np, i) * stride;
-        displs[0] = 0;
-        for (int i = 1; i < np; ++i)
-            displs[i] = displs[i - 1] + counts[i - 1];
-        dst_local.resize(size_t(local_count(n_total, np, rank)) * stride);
-        MPI_Scatterv(rank == 0 ? const_cast<Real *>(src_all.data()) : nullptr, counts.data(), displs.data(), mpi_t,
-                     dst_local.data(), int(dst_local.size()), mpi_t, 0, MYCOMM);
-    };
-    scatter(r_src_all, r_src, n_src, n_dim);
-    scatter(r_trg_all, r_trg, n_trg, n_dim);
-    scatter(charges_all, charges, n_src, charge_dim);
-    scatter(normals_all, normals, n_src, n_dim);
-#else
-    r_src = std::move(r_src_all);
-    r_trg = std::move(r_trg_all);
-    charges = std::move(charges_all);
-    normals = std::move(normals_all);
+        MPI_Allreduce(MPI_IN_PLACE, sum.data(), charge_dim, MPI_DOUBLE, MPI_SUM, MYCOMM);
 #endif
+        for (long i = 0; i < n_src_local; ++i)
+            for (int c = 0; c < charge_dim; ++c)
+                charges[i * charge_dim + c] -= Real(sum[c] / n_src);
+    }
 }
 
 // Reference field at r_trg. eval_is_src says the evaluation points are this rank's leading sources,
@@ -685,7 +663,7 @@ void compute_reference_blocks(const Config &cfg, int charge_dim, const std::vect
                               const std::vector<Real> &r_trg, std::vector<Real> &pot_direct_src,
                               std::vector<Real> &pot_direct_trg, int rank, int np) {
     const int n_dim = cfg.n_dim;
-    const int n_direct_global = std::min(cfg.n_direct, cfg.n_src);
+    const long n_direct_global = std::min(cfg.n_direct, cfg.n_src);
     const int n_direct_per_rank = local_count(n_direct_global, np, rank);
 
     if (n_direct_global == cfg.n_src) {
@@ -696,7 +674,7 @@ void compute_reference_blocks(const Config &cfg, int charge_dim, const std::vect
     }
 
     if (cfg.n_trg > 0) {
-        const int n_direct_trg_global = std::min(n_direct_global, cfg.n_trg);
+        const long n_direct_trg_global = std::min(n_direct_global, cfg.n_trg);
         const int n_direct_trg_per_rank = local_count(n_direct_trg_global, np, rank);
         std::vector<Real> r_eval(r_trg.begin(), r_trg.begin() + size_t(n_direct_trg_per_rank) * n_dim);
         run_direct(cfg, n_dim, charge_dim, r_src, charges, normals, r_eval, pot_direct_trg, false, rank, np);
@@ -820,8 +798,8 @@ struct BenchProblem {
         n_trg_per_rank = local_count(cfg.n_trg, np, rank);
         with_trg = cfg.n_trg > 0;
 
-        generate_and_scatter<Real>(cfg.n_dim, charge_dim, cfg.n_src, cfg.n_trg, cfg.dist, r_src, r_trg, charges,
-                                   normals, cfg.seed, cfg.use_periodic, cfg.equal_charges, rank, np);
+        generate_local<Real>(cfg.n_dim, charge_dim, cfg.n_src, cfg.n_trg, cfg.dist, r_src, r_trg, charges, normals,
+                             cfg.seed, cfg.use_periodic, cfg.equal_charges, rank, np);
         // Page-lock after generation: the buffers must exist before cudaHostRegister sees them.
         pin_r_src = std::make_unique<PinnedBuffer<Real>>(r_src, cfg.pin_host);
         pin_r_trg = std::make_unique<PinnedBuffer<Real>>(r_trg, cfg.pin_host);
@@ -919,8 +897,8 @@ void run_dmk_benchmark(Config cfg) {
     BenchProblem<Real> pb(cfg);
 
     const int n_dim = cfg.n_dim;
-    const int n_src = cfg.n_src;
-    const int n_trg = cfg.n_trg;
+    const long n_src = cfg.n_src;
+    const long n_trg = cfg.n_trg;
 
     // EwaldRef's 2D log split carries no self term, so it is only exact at points that are not
     // sources; this driver always verifies at sources.
@@ -1242,7 +1220,7 @@ bool compute_reference(const Config &cfg, int n, const std::vector<double> &r_sr
                        const std::vector<double> &charges_d, const std::vector<double> &normals_d,
                        std::vector<double> &ref) {
     const int nd = cfg.n_dim;
-    const int n_cmp = std::min(cfg.n_direct, n);
+    const int n_cmp = std::min<long>(cfg.n_direct, n);
     constexpr double L = 1.0; // the unit box; pbc_ref and the image sum still take it explicitly
 
     if (!cfg.use_periodic) {
@@ -1422,8 +1400,8 @@ void warmup(const Config &cfg) {
     const dmk_eval_type et = esp_pot_eval_type(cfg.kernel);
     const int out_dim = dmk::get_kernel_output_dim(cfg.n_dim, cfg.kernel, et);
     std::vector<Real> r_w, r_trg_w, q_w, nrm_w;
-    generate_and_scatter<Real>(cfg.n_dim, input_dim, nw, 0, cfg.dist, r_w, r_trg_w, q_w, nrm_w, cfg.seed,
-                               cfg.use_periodic, cfg.equal_charges, 0, 1);
+    generate_local<Real>(cfg.n_dim, input_dim, nw, 0, cfg.dist, r_w, r_trg_w, q_w, nrm_w, cfg.seed, cfg.use_periodic,
+                         cfg.equal_charges, 0, 1);
     if (!needs_normal(cfg.kernel))
         nrm_w.clear();
     pdmk_esp_params params = make_params(cfg, cfg.r_c, et, cfg.eval_path);
@@ -1558,8 +1536,8 @@ void run_esp_benchmark(Config cfg) {
 
     // Drawn at working precision and widened, so the double-precision reference sees the evaluated points.
     std::vector<Real> r_src, r_trg, charges, normals;
-    generate_and_scatter<Real>(cfg.n_dim, input_dim, n, 0, cfg.dist, r_src, r_trg, charges, normals, cfg.seed,
-                               cfg.use_periodic, cfg.equal_charges, 0, 1);
+    generate_local<Real>(cfg.n_dim, input_dim, n, 0, cfg.dist, r_src, r_trg, charges, normals, cfg.seed,
+                         cfg.use_periodic, cfg.equal_charges, 0, 1);
     if (!with_normal)
         normals.clear();
     const std::vector<double> r_src_d(r_src.begin(), r_src.end()), charges_d(charges.begin(), charges.end()),
@@ -1751,10 +1729,10 @@ Config parse_args(int argc, char *argv[]) {
             }
             break;
         case 'N':
-            cfg.n_src = int(std::atof(optarg));
+            cfg.n_src = long(std::atof(optarg));
             break;
         case 'T':
-            cfg.n_trg = int(std::atof(optarg));
+            cfg.n_trg = long(std::atof(optarg));
             break;
         case 'O':
             cfg.n_show_outliers = std::atoi(optarg);
@@ -1769,7 +1747,7 @@ Config parse_args(int argc, char *argv[]) {
             cfg.n_runs = std::atoi(optarg);
             break;
         case 'D':
-            cfg.n_direct = int(std::atof(optarg));
+            cfg.n_direct = long(std::atof(optarg));
             break;
         case 'l':
             cfg.log_level = std::atoi(optarg);

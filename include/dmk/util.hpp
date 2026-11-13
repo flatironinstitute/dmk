@@ -377,7 +377,7 @@ struct NCubePartialFacet {
 };
 
 inline void init_test_data(int n_dim, int nd, int n_src, int n_trg, auto point_generator, bool set_fixed_charges,
-                           auto &r_src, auto &r_trg, auto &r_normal, auto &charges) {
+                           bool dedup, auto &r_src, auto &r_trg, auto &r_normal, auto &charges) {
     using Real = std::decay_t<decltype(r_src)>::value_type;
     size_to(r_src, n_dim * n_src);
     size_to(r_trg, n_dim * n_trg);
@@ -385,8 +385,8 @@ inline void init_test_data(int n_dim, int nd, int n_src, int n_trg, auto point_g
     size_to(r_normal, n_dim * n_src);
 
     // Redraw until the point is interior at the working precision (a double draw < 1 can
-    // round UP to 1.0 in float, landing on the box boundary) and distinct from every point
-    // emitted so far. Coincident points (near-duplicates collapsing below an ulp) and
+    // round UP to 1.0 in float, landing on the box boundary) and, with dedup, distinct from every
+    // point emitted so far. Coincident points (near-duplicates collapsing below an ulp) and
     // boundary points otherwise corrupt the tree / far-field.
     std::unordered_set<std::string> seen;
     auto emit = [&](Real *p) {
@@ -395,7 +395,8 @@ inline void init_test_data(int n_dim, int nd, int n_src, int n_trg, auto point_g
             bool interior = true;
             for (int j = 0; j < n_dim; ++j)
                 interior &= (p[j] > Real(0) && p[j] < Real(1));
-            if (interior && seen.insert(std::string(reinterpret_cast<const char *>(p), n_dim * sizeof(Real))).second)
+            if (interior &&
+                (!dedup || seen.insert(std::string(reinterpret_cast<const char *>(p), n_dim * sizeof(Real))).second))
                 return;
         }
     };
@@ -449,19 +450,20 @@ inline void init_test_data(int n_dim, int nd, int n_src, int n_trg, Distribution
     using Real = std::decay_t<decltype(r_src)>::value_type;
     if (dist == Distribution::LobedNSphere)
         return init_test_data(n_dim, nd, n_src, n_trg, LobedNSphere<Real>(n_dim, 0.95 * 0.5, seed), set_fixed_charges,
-                              r_src, r_trg, r_normal, charges);
+                              true, r_src, r_trg, r_normal, charges);
     if (dist == Distribution::NCubePartialFacet)
         return init_test_data(n_dim, nd, n_src, n_trg, NCubePartialFacet<Real>(n_dim, 0.95, 0.02, seed),
-                              set_fixed_charges, r_src, r_trg, r_normal, charges);
+                              set_fixed_charges, true, r_src, r_trg, r_normal, charges);
+    // Coincident draws are only likely on a surface, so the volume fills skip the O(n)-memory overlap check.
     constexpr Real almost_one = Real(1) - std::numeric_limits<Real>::epsilon();
     if (dist == Distribution::GradedVolume)
         return init_test_data(n_dim, nd, n_src, n_trg, GradedVolume<Real>(n_dim, almost_one, seed), set_fixed_charges,
-                              r_src, r_trg, r_normal, charges);
+                              false, r_src, r_trg, r_normal, charges);
     if (dist == Distribution::Normal)
-        return init_test_data(n_dim, nd, n_src, n_trg, NormalVolume<Real>(n_dim, seed), set_fixed_charges, r_src, r_trg,
-                              r_normal, charges);
+        return init_test_data(n_dim, nd, n_src, n_trg, NormalVolume<Real>(n_dim, seed), set_fixed_charges, false, r_src,
+                              r_trg, r_normal, charges);
     return init_test_data(n_dim, nd, n_src, n_trg, UniformVolume<Real>(n_dim, almost_one, seed), set_fixed_charges,
-                          r_src, r_trg, r_normal, charges);
+                          false, r_src, r_trg, r_normal, charges);
 }
 
 inline void init_test_data(int n_dim, int nd, int n_src, int n_trg, bool uniform, bool set_fixed_charges, auto &r_src,
