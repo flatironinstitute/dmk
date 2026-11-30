@@ -176,7 +176,8 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     constexpr int kCullStats = 6;
     static unsigned long long *d_cull_stats = nullptr;
     if (prefilter_stats && !d_cull_stats)
-        DMK_CHECK_CUDA(cudaMalloc(&d_cull_stats, kCullStats * sizeof(unsigned long long)));
+        d_cull_stats = static_cast<unsigned long long *>(
+            cuda_helpers::pool_alloc(kCullStats * sizeof(unsigned long long), stream));
     if (prefilter_stats)
         DMK_CHECK_CUDA(cudaMemsetAsync(d_cull_stats, 0, kCullStats * sizeof(unsigned long long), stream));
 

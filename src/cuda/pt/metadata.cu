@@ -49,7 +49,7 @@ constexpr int n_child_slots() {
 struct PoolAlloc {
     using value_type = char;
     char *allocate(std::ptrdiff_t n) { return static_cast<char *>(dmk::cuda_helpers::pool_alloc((std::size_t)n, 0)); }
-    void deallocate(char *p, std::size_t n) { dmk::cuda_helpers::pool_free(p, n, 0); }
+    void deallocate(char *p, std::size_t) { dmk::cuda_helpers::pool_free(p); }
 };
 
 inline auto policy(PoolAlloc &alloc) { return thrust::cuda::par_nosync(alloc).on(0); }
@@ -979,8 +979,8 @@ void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out) {
                                                out.d_zero, out.n_zero);
     DMK_CHECK_CUDA(cudaMemcpyAsync(out.h_max_depth, d_depth, sizeof(long), cudaMemcpyDeviceToHost, 0));
     DMK_CHECK_CUDA(cudaEventRecord(out.ready, 0));
-    dmk::cuda_helpers::pool_free(d_depth, sizeof(long long), 0);
-    dmk::cuda_helpers::pool_free(d_halo_in, b_up, 0);
+    dmk::cuda_helpers::pool_free(d_depth);
+    dmk::cuda_helpers::pool_free(d_halo_in);
 }
 
 template <typename Real, int DIM>
@@ -1129,7 +1129,7 @@ void node_status_global(const Real *d_pairs, const sctl::Long *h_held, long n_bo
     thrust::exclusive_scan(policy(alloc), d_pos, d_pos + n_boxes + 1, d_pos);
     k_node_status_global<Real><<<(n_boxes + BLOCK - 1) / BLOCK, BLOCK>>>(d_pairs, d_pos, n_boxes, out.d_is_global_leaf,
                                                                          out.d_src_counts_global);
-    dmk::cuda_helpers::pool_free(d_pos, bytes, 0);
+    dmk::cuda_helpers::pool_free(d_pos);
 }
 
 template void node_status_local<float, 2>(const BoxStatusInputs<2> &, const BoxStatusOutputs &, float *);

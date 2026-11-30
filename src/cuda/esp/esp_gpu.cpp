@@ -25,6 +25,17 @@ struct NvtxRange {
     ~NvtxRange() { nvtxRangePop(); }
 };
 
+// One stream for every GpuState, so what one state returns to the pool serves the next. Blocking, so it
+// stays ordered with the legacy stream cuFINUFFT works on.
+static cudaStream_t esp_stream() {
+    static cudaStream_t stream = [] {
+        cudaStream_t s = nullptr;
+        DMK_CHECK_CUDA(cudaStreamCreate(&s));
+        return s;
+    }();
+    return stream;
+}
+
 GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     const int nf = cfg.nf;
     const double L_grid = cfg.L_grid;
@@ -55,12 +66,10 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     const size_t real_sz = use_float ? sizeof(float) : sizeof(double);
     const size_t complex_sz = use_float ? sizeof(cuFloatComplex) : sizeof(cuDoubleComplex);
 
-    if (cudaStreamCreate(&gpu->stream) != cudaSuccess)
-        throw std::runtime_error("GpuState: cudaStreamCreate failed");
+    gpu->stream = esp_stream();
 
     const long long ntot = (long long)nf * nf * nf;
-    if (cudaMalloc(&gpu->d_scaling_coeffs, ntot * real_sz) != cudaSuccess)
-        throw std::runtime_error("GpuState: cudaMalloc d_scaling_coeffs failed");
+    gpu->d_scaling_coeffs = cuda_helpers::pool_alloc(ntot * real_sz, gpu->stream);
     if (use_float) {
         std::vector<float> h_scaling_coeffs_f(ntot);
         for (long long i = 0; i < ntot; ++i)
@@ -73,20 +82,20 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     // One grid per spread channel and one per output component; the Stresslet needs 9 + 3.
     const KernelDims dims = kernel_dims(cfg.kernel, eval_type);
     gpu->dims = dims;
-    const auto grid_alloc = [&](void **p, int count, const char *what) {
-        const std::size_t bytes = std::size_t(count) * std::size_t(ntot) * complex_sz;
-        if (cudaMalloc(p, bytes) != cudaSuccess)
-            throw std::runtime_error("GpuState: cudaMalloc " + std::string(what) + " failed (" + std::to_string(count) +
-                                     " grids of nf^3=" + std::to_string(ntot) + ", " + std::to_string(bytes >> 20) +
-                                     " MiB)");
-    };
-    grid_alloc(&gpu->d_b, dims.n_channels, "d_b");
-    grid_alloc(&gpu->d_u_hat, dims.out_dim, "d_u_hat");
+    gpu->d_b = cuda_helpers::pool_alloc(std::size_t(dims.n_channels) * ntot * complex_sz, gpu->stream);
+    gpu->d_u_hat = cuda_helpers::pool_alloc(std::size_t(dims.out_dim) * ntot * complex_sz, gpu->stream);
 
-    if (cufftPlan3d(&gpu->fft_plan, nf, nf, nf, use_float ? CUFFT_C2C : CUFFT_Z2Z) != CUFFT_SUCCESS)
-        throw std::runtime_error("GpuState: cufftPlan3d failed");
-    cufftSetStream(gpu->fft_plan, gpu->stream);
+    // cuFFT's work area comes from the pool too, rather than from its own cudaMalloc.
+    if (cufftCreate(&gpu->fft_plan) != CUFFT_SUCCESS)
+        throw std::runtime_error("GpuState: cufftCreate failed");
     gpu->fft_plan_valid = true;
+    cufftSetAutoAllocation(gpu->fft_plan, 0);
+    std::size_t fft_work = 0;
+    if (cufftMakePlan3d(gpu->fft_plan, nf, nf, nf, use_float ? CUFFT_C2C : CUFFT_Z2Z, &fft_work) != CUFFT_SUCCESS)
+        throw std::runtime_error("GpuState: cufftMakePlan3d failed");
+    gpu->d_fft_work = cuda_helpers::pool_alloc(fft_work, gpu->stream);
+    cufftSetWorkArea(gpu->fft_plan, gpu->d_fft_work);
+    cufftSetStream(gpu->fft_plan, gpu->stream);
 
     // makeplan does not bind to n, so these are created once; each eval does setpts then execute.
     cufinufft_opts co;
@@ -154,10 +163,8 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
                 }
             }
         }
-        if (cudaMalloc(&gpu->d_nbc_tab, ntab * sizeof(int)) != cudaSuccess)
-            throw std::runtime_error("GpuState: cudaMalloc d_nbc_tab failed");
-        if (cudaMalloc(&gpu->d_off_tab, ntab * real_sz) != cudaSuccess)
-            throw std::runtime_error("GpuState: cudaMalloc d_off_tab failed");
+        gpu->d_nbc_tab = static_cast<int *>(cuda_helpers::pool_alloc(ntab * sizeof(int), gpu->stream));
+        gpu->d_off_tab = cuda_helpers::pool_alloc(ntab * real_sz, gpu->stream);
         // Blocking: the host tables are locals about to go out of scope.
         cudaMemcpy(gpu->d_nbc_tab, h_nbc_tab.data(), ntab * sizeof(int), cudaMemcpyHostToDevice);
         if (use_float) {
@@ -173,8 +180,7 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     // Cell-list CSR boundaries: size is fixed by nc, so allocate once and overwrite each call.
     {
         const long long ncells = (long long)gpu->nc * gpu->nc * gpu->nc;
-        if (cudaMalloc(&gpu->d_cell_start, (ncells + 1) * sizeof(int)) != cudaSuccess)
-            throw std::runtime_error("GpuState: cudaMalloc d_cell_start failed");
+        gpu->d_cell_start = static_cast<int *>(cuda_helpers::pool_alloc((ncells + 1) * sizeof(int), gpu->stream));
     }
 
     return gpu;

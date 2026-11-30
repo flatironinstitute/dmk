@@ -117,7 +117,7 @@ class DeviceVector {
     }
     void release() {
         if (p_ && owned_)
-            cuda_helpers::pool_free(p_, cap_ * sizeof(T), 0);
+            cuda_helpers::pool_free(p_);
         p_ = nullptr;
         n_ = 0;
         cap_ = 0;

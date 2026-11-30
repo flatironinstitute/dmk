@@ -159,7 +159,7 @@ inline void *pool_alloc(std::size_t bytes, cudaStream_t stream) {
 // stream still uses it.
 inline void *pool_alloc(std::size_t bytes) { return pool_alloc(bytes, alloc_stream()); }
 
-inline void pool_free(void *p, std::size_t, cudaStream_t) {
+inline void pool_free(void *p) {
     if (!p)
         return;
     auto &pool = device_pool();
@@ -274,10 +274,9 @@ class DeviceBuffer {
     explicit DeviceBuffer(std::size_t n) { resize(n); }
     ~DeviceBuffer() { reset(); }
 
-    DeviceBuffer(DeviceBuffer &&o) noexcept : p_(o.p_), n_(o.n_), stream_(o.stream_), owned_(o.owned_) {
+    DeviceBuffer(DeviceBuffer &&o) noexcept : p_(o.p_), n_(o.n_), owned_(o.owned_) {
         o.p_ = nullptr;
         o.n_ = 0;
-        o.stream_ = nullptr;
         o.owned_ = true;
     }
     DeviceBuffer &operator=(DeviceBuffer &&o) noexcept {
@@ -285,11 +284,9 @@ class DeviceBuffer {
             reset();
             p_ = o.p_;
             n_ = o.n_;
-            stream_ = o.stream_;
             owned_ = o.owned_;
             o.p_ = nullptr;
             o.n_ = 0;
-            o.stream_ = nullptr;
             o.owned_ = true;
         }
         return *this;
@@ -305,29 +302,26 @@ class DeviceBuffer {
         reset();
         if (n) {
             p_ = static_cast<T *>(pool_alloc(n * sizeof(T)));
-            stream_ = alloc_stream();
             n_ = n;
         }
     }
 
-    // For a buffer used on one known stream: the allocation is ordered in it, and so is the free.
+    // For a buffer used on one known stream: once freed, it is reused only in that stream's order.
     void resize(std::size_t n, cudaStream_t stream) {
         if (n == n_ && owned_)
             return;
         reset();
         if (n) {
             p_ = static_cast<T *>(pool_alloc(n * sizeof(T), stream));
-            stream_ = stream;
             n_ = n;
         }
     }
 
     void reset() {
         if (p_ && owned_)
-            pool_free(p_, n_ * sizeof(T), stream_);
+            pool_free(p_);
         p_ = nullptr;
         n_ = 0;
-        stream_ = nullptr;
         owned_ = true;
     }
 
@@ -375,8 +369,7 @@ class DeviceBuffer {
   private:
     T *p_ = nullptr;
     std::size_t n_ = 0;
-    cudaStream_t stream_ = nullptr; ///< the stream the allocation is ordered in, and the free will be
-    bool owned_ = true;             ///< false after adopt(): the region belongs to someone else
+    bool owned_ = true; ///< false after adopt(): the region belongs to someone else
 };
 
 // RAII wrapper around a cudaStream. Default-constructed instance carries no

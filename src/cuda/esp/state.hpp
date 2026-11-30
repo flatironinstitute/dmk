@@ -11,6 +11,7 @@
 #include <cufft.h>
 #include <cufinufft.h>
 
+#include <initializer_list>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -83,6 +84,7 @@ struct GpuState {
     void *d_u_hat = nullptr;
     cufftHandle fft_plan{}; // nf³ 3-D c2c (Z2Z or C2C), created at plan time
     bool fft_plan_valid = false;
+    void *d_fft_work = nullptr;     // the plan's work area
     void *cfnufft_plan_1 = nullptr; // cufinufft_plan or cufinufftf_plan — type-1 (NU → uniform)
     void *cfnufft_plan_2 = nullptr; // cufinufft_plan or cufinufftf_plan — type-2 (uniform → NU)
     int *d_cell_start = nullptr;    // ncells+1 ints (ncells=nc³) — short-range cell list
@@ -128,38 +130,20 @@ struct GpuState {
         }
         if (fft_plan_valid)
             cufftDestroy(fft_plan);
-        if (d_u_hat)
-            cudaFree(d_u_hat);
-        if (d_b)
-            cudaFree(d_b);
-        if (d_scaling_coeffs)
-            cudaFree(d_scaling_coeffs);
-        if (d_nbc_tab)
-            cudaFree(d_nbc_tab);
-        if (d_off_tab)
-            cudaFree(d_off_tab);
-        if (d_cell_start)
-            cudaFree(d_cell_start);
-        cuda_helpers::pool_free(d_scratch_pos, scratch_pos_cap, stream);
-        cuda_helpers::pool_free(d_scratch_out, scratch_out_cap, stream);
-        cuda_helpers::pool_free(d_scratch_idx, scratch_idx_cap, stream);
-        cuda_helpers::pool_free(d_scratch_sorted, scratch_sorted_cap, stream);
-        cuda_helpers::pool_free(d_scratch_pg, scratch_pg_cap, stream);
-        cuda_helpers::pool_free(d_scratch_lr_xyz, scratch_lr_xyz_cap, stream);
-        cuda_helpers::pool_free(d_scratch_lr_c, scratch_lr_c_cap, stream);
-        cuda_helpers::pool_free(d_scratch_nu_c, scratch_nu_c_cap, stream);
-        cuda_helpers::pool_free(d_scratch_prune_stats, scratch_prune_stats_cap, stream);
-        if (stream)
-            cudaStreamDestroy(stream);
+        for (void *p : std::initializer_list<void *>{d_fft_work, d_u_hat, d_b, d_scaling_coeffs, d_nbc_tab, d_off_tab,
+                                                     d_cell_start, d_scratch_pos, d_scratch_out, d_scratch_idx,
+                                                     d_scratch_sorted, d_scratch_pg, d_scratch_lr_xyz, d_scratch_lr_c,
+                                                     d_scratch_nu_c, d_scratch_prune_stats})
+            cuda_helpers::pool_free(p);
     }
 };
 
-// Both the free and the allocation are ordered in `stream`, so the old block is not recycled
-// until the work already queued there has finished with it.
+// The old block is reused only in `stream`'s order, so not before the work already queued there has
+// finished with it.
 inline void ensure_capacity(void *&ptr, size_t &cap, size_t needed_bytes, cudaStream_t stream) {
     if (cap >= needed_bytes)
         return;
-    cuda_helpers::pool_free(ptr, cap, stream);
+    cuda_helpers::pool_free(ptr);
     ptr = cuda_helpers::pool_alloc(needed_bytes, stream);
     cap = needed_bytes;
 }
