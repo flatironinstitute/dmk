@@ -127,7 +127,7 @@ void launch_pw2proxy(std::vector<dmk::cuda::PwToProxyArgs<Real>> &args_h, Real *
         const int slots_x = std::max(1, std::min(max_boxes, 2 * device_prop().multiProcessorCount / n_args));
         const std::size_t need = static_cast<std::size_t>(stride) * slots_x * n_args;
         if (need > d_scratch.size())
-            d_scratch.resize(need);
+            d_scratch.resize(need, st);
         scratch = d_scratch.data();
         for (box_base = 0; box_base < max_boxes; box_base += slots_x) {
             const int nx = std::min(slots_x, max_boxes - box_base);

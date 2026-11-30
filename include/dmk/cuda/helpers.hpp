@@ -7,12 +7,17 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cuda_runtime_api.h>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,102 +59,136 @@ inline void check_device_errors(const char *where) {
         throw std::runtime_error(std::string("CUDA error at ") + where + ": " + cudaGetErrorString(err));
 }
 
-// Device allocations are cached host-side and only fall through to the driver on a miss, because
-// even a `cudaMallocAsync` hit is a driver round trip (~3 us) against ~20 ns for the scan below,
-// and one build makes dozens. The driver calls underneath are the stream-ordered ones: `cudaFree`
-// drains the device -- called with a kernel in flight it blocks the host for that kernel's full
-// duration -- while `cudaFreeAsync` returns immediately.
-//
-// A block is reused only for the same size on the same stream, so its next use is ordered after
-// its last one. Freeing a block another stream is still reading remains the caller's to avoid.
-// Not thread-safe, and single-device by construction (bind_gpu_device pins the process).
+// Device memory is carved from cudaMalloc slabs. We use cudaMalloc rather than cudaMallocAsync
+// because at the time of writing, there is no real supported way to pass async memory directly
+// between GPUs. With a managed cudaMalloc pool, the memory a CUDA-aware MPI can hand to a peer
+// process or the NIC as is rather than copying it through buffers of its own. A slab serves one
+// stream, so a freed block is reused only in that stream's order; the caller must not free a block
+// another stream is still using. Slabs go back to the driver only when an allocation would
+// otherwise fail, since cudaFree drains the device. Not thread-safe, and single-device by
+// construction
 struct DeviceBlock {
-    void *p;
+    char *p;
     std::size_t bytes;
     cudaStream_t stream;
+    bool free;
+    DeviceBlock *prev, *next; // neighbours in the same slab
 };
 
-inline std::vector<DeviceBlock> &device_pool() {
-    static std::vector<DeviceBlock> pool;
+// By (stream, size, address), so the first free block not below (stream, bytes) is the best fit.
+struct DeviceFreeOrder {
+    bool operator()(const DeviceBlock *a, const DeviceBlock *b) const {
+        const auto key = [](const DeviceBlock *x) {
+            return std::make_tuple(reinterpret_cast<std::uintptr_t>(x->stream), x->bytes,
+                                   reinterpret_cast<std::uintptr_t>(x->p));
+        };
+        return key(a) < key(b);
+    }
+};
+
+struct DevicePool {
+    std::set<DeviceBlock *, DeviceFreeOrder> free;
+    std::unordered_map<void *, DeviceBlock *> used;
+};
+
+// Never destroyed, so a static object that frees a block during exit cannot outlive it.
+inline DevicePool &device_pool() {
+    static auto &pool = *new DevicePool;
     return pool;
 }
 
-inline std::size_t &pool_held() {
-    static std::size_t held = 0;
-    return held;
-}
-
-// Stream for allocations whose consumer stream is not known at the call site. Non-blocking, so
-// waiting on it never waits on work queued elsewhere.
+// The tag for allocations whose consumer stream is not known at the call site; no work runs on it.
 inline cudaStream_t alloc_stream() {
     static cudaStream_t stream = [] {
         cudaStream_t s = nullptr;
         DMK_CHECK_CUDA(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
-        int device = 0;
-        cudaMemPool_t pool;
-        if (cudaGetDevice(&device) == cudaSuccess && cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess) {
-            // Keep everything the pool has reserved: released blocks are handed back to the OS at the
-            // next synchronization and re-mapped by the next allocation.
-            std::uint64_t retain_max = UINT64_MAX;
-            cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &retain_max);
-        }
         return s;
     }();
     return stream;
 }
 
-inline void *pool_take(std::size_t bytes, cudaStream_t stream) {
-    auto &pool = device_pool();
-    for (auto it = pool.begin(); it != pool.end(); ++it) {
-        if (it->bytes != bytes || it->stream != stream)
+inline void pool_release_idle() {
+    auto &free = device_pool().free;
+    for (auto it = free.begin(); it != free.end();) {
+        DeviceBlock *const b = *it;
+        if (b->prev || b->next) {
+            ++it;
             continue;
-        void *const p = it->p;
-        pool_held() -= it->bytes;
-        pool.erase(it);
-        return p;
+        }
+        it = free.erase(it);
+        cudaFree(b->p);
+        delete b;
     }
-    return nullptr;
 }
 
 inline void *pool_alloc(std::size_t bytes, cudaStream_t stream) {
     if (!bytes)
         return nullptr;
-    if (void *const cached = pool_take(bytes, stream))
-        return cached;
-    void *p = nullptr;
-    DMK_CHECK_CUDA(cudaMallocAsync(&p, bytes, stream));
-    return p;
+    constexpr std::size_t align = 512, slab_min = std::size_t(64) << 20, slab_align = std::size_t(2) << 20;
+    bytes = (bytes + align - 1) / align * align;
+    auto &pool = device_pool();
+    DeviceBlock key{nullptr, bytes, stream, true, nullptr, nullptr};
+    DeviceBlock *b = nullptr;
+    if (const auto it = pool.free.lower_bound(&key); it != pool.free.end() && (*it)->stream == stream) {
+        b = *it;
+        pool.free.erase(it);
+    } else {
+        const std::size_t size = (std::max(bytes, slab_min) + slab_align - 1) / slab_align * slab_align;
+        char *p = nullptr;
+        if (cudaMalloc(&p, size) != cudaSuccess) {
+            cudaGetLastError();
+            pool_release_idle();
+            DMK_CHECK_CUDA(cudaMalloc(&p, size));
+        }
+        b = new DeviceBlock{p, size, stream, true, nullptr, nullptr};
+    }
+    if (b->bytes > bytes) {
+        auto *const rest = new DeviceBlock{b->p + bytes, b->bytes - bytes, stream, true, b, b->next};
+        if (b->next)
+            b->next->prev = rest;
+        b->next = rest;
+        b->bytes = bytes;
+        pool.free.insert(rest);
+    }
+    b->free = false;
+    pool.used.emplace(b->p, b);
+    return b->p;
 }
 
-// For memory whose consumer stream is not known at the call site: a fresh block is allocated on a
-// stream of its own and waited for, so it is valid on any stream afterwards. The wait is for the
-// allocation alone and never for work queued on other streams -- about 2 us, and only on a miss.
-inline void *pool_alloc(std::size_t bytes) {
-    if (!bytes)
-        return nullptr;
-    if (void *const cached = pool_take(bytes, alloc_stream()))
-        return cached;
-    void *p = nullptr;
-    DMK_CHECK_CUDA(cudaMallocAsync(&p, bytes, alloc_stream()));
-    DMK_CHECK_CUDA(cudaStreamSynchronize(alloc_stream()));
-    return p;
-}
+// Every untagged caller shares these blocks, so stream order never protects them: free one only once no
+// stream still uses it.
+inline void *pool_alloc(std::size_t bytes) { return pool_alloc(bytes, alloc_stream()); }
 
-inline void pool_free(void *p, std::size_t bytes, cudaStream_t stream) {
+inline void pool_free(void *p, std::size_t, cudaStream_t) {
     if (!p)
         return;
-    // Retaining one problem's working set is the point; retaining every size a long-running process
-    // has ever asked for is not, so past the cap blocks go back to the driver.
-    constexpr std::size_t retain_max = std::size_t(4) << 30;
-    if (pool_held() + bytes > retain_max) {
-        cudaFreeAsync(p, stream);
-        return;
+    auto &pool = device_pool();
+    const auto it = pool.used.find(p);
+    assert(it != pool.used.end());
+    DeviceBlock *b = it->second;
+    pool.used.erase(it);
+    b->free = true;
+    if (DeviceBlock *const n = b->next; n && n->free) {
+        pool.free.erase(n);
+        b->bytes += n->bytes;
+        b->next = n->next;
+        if (b->next)
+            b->next->prev = b;
+        delete n;
     }
-    pool_held() += bytes;
-    device_pool().push_back({p, bytes, stream});
+    if (DeviceBlock *const q = b->prev; q && q->free) {
+        pool.free.erase(q);
+        q->bytes += b->bytes;
+        q->next = b->next;
+        if (q->next)
+            q->next->prev = q;
+        delete b;
+        b = q;
+    }
+    pool.free.insert(b);
 }
 
-// Page-locked host staging, pooled for the same reason: page-locking a few megabytes costs far more
+// Page-locked host staging, pooled because page-locking a few megabytes costs far more
 // than the transfer it serves.
 inline std::vector<std::pair<void *, std::size_t>> &pinned_pool() {
     static std::vector<std::pair<void *, std::size_t>> pool;

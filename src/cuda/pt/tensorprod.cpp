@@ -146,7 +146,7 @@ void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t pro
         const int chunk = std::max(1, std::min(args.n_par, 2 * device_prop().multiProcessorCount / args.n_charge_dim));
         const std::size_t need = std::size_t(ca.scratch_stride) * chunk * args.n_charge_dim;
         if (need > d_scratch.size())
-            d_scratch.resize(need);
+            d_scratch.resize(need, st);
         ca.scratch = d_scratch.data();
         for (int base = 0; base < args.n_par; base += chunk) {
             ca.par_boxes = args.par_boxes + base;
