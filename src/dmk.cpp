@@ -1073,7 +1073,9 @@ TEST_CASE_GENERIC("[DMK] DMK_NO_RESULT leaves the other point set unchanged", 1)
                                                            {DMK_LAPLACE_DIPOLE, DMK_POTENTIAL_GRAD},
                                                            {DMK_STOKESLET, DMK_VELOCITY},
                                                            {DMK_STRESSLET, DMK_VELOCITY}};
-    for (const auto &[kernel, eval] : cases) {
+    for (const auto &c : cases) {
+        const dmk_ikernel kernel = c.first;
+        const dmk_eval_type eval = c.second;
         INFO(util::to_string(kernel));
         const int out_dim = get_kernel_output_dim(n_dim, kernel, eval);
         std::vector<double> r_src, r_trg, rnormal, charges;
