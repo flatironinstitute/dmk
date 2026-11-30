@@ -148,6 +148,10 @@ the pointers or wait on the caller's streams, so writes to the inputs must be co
 call; inputs may be reused, and outputs are complete, once the call returns. ``pdmk_direct`` and
 ESP take host arrays only.
 
+DMK keeps the device memory it frees for its next allocation, so memory allocated outside DMK
+(cuFFT, the caller's own arrays) cannot use it. ``pdmk_empty_cache()`` gives what DMK is not using
+back to the CUDA driver; live trees and ESP plans keep theirs.
+
 Direct summation
 ----------------
 

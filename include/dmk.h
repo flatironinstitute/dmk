@@ -203,6 +203,12 @@ void pdmk_tree_destroy(pdmk_tree tree);
 dmk_error pdmk_tree_eval(pdmk_tree tree, double *pot_src, double *pot_trg);
 dmk_error pdmk_print_profile_data(dmk_communicator comm, char type);
 
+// Give the device memory DMK has cached but is not using back to the CUDA driver, so allocations made
+// outside DMK can have it. Live trees and ESP plans keep theirs, as do DMK's process-wide scratch
+// buffers. Synchronizes the device, and must not run while another thread is inside DMK. Does nothing
+// in a build without GPU offload.
+dmk_error pdmk_empty_cache(void);
+
 dmk_error pdmk(dmk_communicator comm, pdmk_params params, int n_src, const double *r_src, const double *charge,
                const double *normal, int n_trg, const double *r_trg, double *pot_src, double *pot_trg);
 dmk_error pdmkf(dmk_communicator comm, pdmk_params params, int n_src, const float *r_src, const float *charge,

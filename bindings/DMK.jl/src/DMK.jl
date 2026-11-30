@@ -295,6 +295,8 @@ function pdmk_print_profile_data(comm::DmkCommunicator, type::Char)
                  (DmkCommunicator, Cchar), comm, Cchar(type)))
 end
 
+pdmk_empty_cache() = _check(ccall((:pdmk_empty_cache, libdmk), DmkError, ()))
+
 # ESP calls have no error return; plan_create* signals failure by returning NULL.
 function pdmk_esp_plan_create(comm::DmkCommunicator, params::PdmkEspParams)
     plan = ccall((:pdmk_esp_plan_create, libdmk), PdmkEspPlan,
@@ -429,7 +431,7 @@ export PdmkParams, PdmkTree, PdmkEspParams, PdmkEspPlan, DmkCommunicator,
        pdmk_tree_create, pdmk_tree_createf,
        pdmk_tree_eval, pdmk_tree_evalf,
        pdmk_tree_update_charges, pdmk_tree_update_chargesf,
-       pdmk_tree_destroy, pdmk_print_profile_data,
+       pdmk_tree_destroy, pdmk_print_profile_data, pdmk_empty_cache,
        pdmk_esp_plan_create, pdmk_esp_plan_createf,
        pdmk_esp_eval, pdmk_esp_evalf,
        pdmk_esp_plan_destroy, pdmk_esp_plan_destroyf,

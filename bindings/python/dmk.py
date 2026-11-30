@@ -228,6 +228,8 @@ _lib.pdmk_espf.restype = _Err
 
 _lib.pdmk_print_profile_data.argtypes = [_Comm, ctypes.c_char]
 _lib.pdmk_print_profile_data.restype = _Err
+_lib.pdmk_empty_cache.argtypes = []
+_lib.pdmk_empty_cache.restype = _Err
 
 
 _cuda = None
@@ -486,3 +488,8 @@ def pdmk_print_profile_data(comm, type=b"t"):
     """Print profiler output: b"t" for a table, b"h" for CSV headers, b"c" for a CSV
     row (which also resets the counters)."""
     _check(_lib.pdmk_print_profile_data(comm, type), "pdmk_print_profile_data")
+
+
+def pdmk_empty_cache():
+    """Give the device memory DMK has cached but is not using back to the CUDA driver."""
+    _check(_lib.pdmk_empty_cache(), "pdmk_empty_cache")

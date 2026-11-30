@@ -2005,6 +2005,14 @@ void pdmk_esp_init_default_params(pdmk_esp_params *params) {
 
 const char *pdmk_last_error_message(void) { return dmk::last_error_message(); }
 
+dmk_error pdmk_empty_cache(void) {
+    return dmk::dmk_guard([] {
+#ifdef DMK_GPU_OFFLOAD
+        dmk::cuda_helpers::pool_release_idle();
+#endif
+    });
+}
+
 dmk_error pdmk_print_profile_data(dmk_communicator comm, char type) {
     return dmk::dmk_guard([&] {
 #ifdef DMK_HAVE_MPI
