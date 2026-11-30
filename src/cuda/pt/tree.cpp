@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <tuple>
 
 namespace dmk::cuda::pt {
 namespace {
@@ -165,17 +167,32 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKP
     copyTreeCounts<Real, DIM>(dev_tree, has_trg, out);
 }
 
-// Rank 0 reads the tuning cache once for the whole communicator and is its only writer.
+// Rank 0 reads the tuning cache for the whole communicator and is its only writer
 void share_tuning_cache(const sctl::Comm &comm) {
     if (jit::env_flag_enabled("DMK_JIT_AUTOTUNE_DISABLE"))
         return;
+    static std::tuple<std::filesystem::path, sctl::Long, bool> held{{}, -1, false};
     const auto path = jit::default_tuning_cache_path();
-    std::string contents = comm.Rank() == 0 ? jit::read_tuning_cache(path) : std::string();
-    sctl::Long size = contents.size();
+    const bool writer = comm.Rank() == 0;
+    sctl::Long size = 0;
+    if (writer) {
+        std::error_code ec;
+        const auto bytes = std::filesystem::file_size(path, ec);
+        size = ec ? 0 : bytes;
+    }
+    comm.Bcast(&size, 1, 0);
+    const sctl::Long stale = held != std::make_tuple(path, size, writer);
+    sctl::Long any_stale = 0;
+    comm.Allreduce(&stale, &any_stale, 1, sctl::CommOp::MAX);
+    if (!any_stale)
+        return;
+    std::string contents = writer ? jit::read_tuning_cache(path) : std::string();
+    size = contents.size();
     comm.Bcast(&size, 1, 0);
     contents.resize(size);
     comm.Bcast(contents.data(), size, 0);
-    jit::preload_tuning_cache(path, contents, comm.Rank() == 0);
+    jit::preload_tuning_cache(path, contents, writer);
+    held = {path, size, writer};
 }
 
 } // namespace
