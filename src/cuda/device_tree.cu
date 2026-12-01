@@ -31,7 +31,7 @@ template <class Real, Integer DIM>
 struct PtTree<Real, DIM>::Impl {
     using Tree = gpu_tree::PtTree<Real, DIM, DeviceVector>;
 
-    explicit Impl(const Comm &comm) : tree(comm) {}
+    explicit Impl(const Comm &comm) : tree(comm, false) {}
 
     Tree tree;
 };

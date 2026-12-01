@@ -39,7 +39,8 @@ struct NodeLists {
     std::span<const Long> nbr;
 };
 
-/** Mirrors `gpu_tree::PtTree<Real, DIM, DeviceVector>`. Every span is over device memory and stays
+/** Mirrors `gpu_tree::PtTree<Real, DIM, DeviceVector>`, built without its starting tree, so
+ * `UpdateRefinement` comes before any other call. Every span is over device memory and stays
  * valid until the data set is reallocated, which `UpdateRefinement`, `Broadcast`, `ReduceBroadcast`
  * and the deletes do. */
 template <class Real, Integer DIM>
