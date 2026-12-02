@@ -59,9 +59,9 @@ void PtTree<Real, DIM>::AddParticles(const std::string &name, const Real *coord,
 
 template <class Real, Integer DIM>
 void PtTree<Real, DIM>::AddParticleData(const std::string &data_name, const std::string &particle_name,
-                                        const Real *data, Long n, MemSpace space) {
+                                        const Real *data, Long n, Long dof, MemSpace space) {
     const auto v = detail_deviceTree::toDevice(data, n, space);
-    p_->tree.AddParticleData(data_name, particle_name, v);
+    p_->tree.AddParticleData(data_name, particle_name, v, dof);
 }
 
 template <class Real, Integer DIM>

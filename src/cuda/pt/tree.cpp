@@ -686,10 +686,11 @@ void Tree<Real, DIM>::scatter_charges() {
     using MemSpace = device_tree::MemSpace;
     DMK_CHECK_CUDA(cudaStreamWaitEvent(0, charge_ready_, 0));
     // the near field reads a box's sources on every rank holding the box, hence the broadcast
-    dev_tree_->AddParticleData("pdmk_charge", "pdmk_src", d_charge_in_.data(), d_charge_in_.size(), MemSpace::Device);
+    dev_tree_->AddParticleData("pdmk_charge", "pdmk_src", d_charge_in_.data(), d_charge_in_.size(), charge_dof_,
+                               MemSpace::Device);
     dev_tree_->Broadcast("pdmk_charge");
     if (stresslet_) {
-        dev_tree_->AddParticleData("pdmk_normal", "pdmk_src", d_normal_in_.data(), d_normal_in_.size(),
+        dev_tree_->AddParticleData("pdmk_normal", "pdmk_src", d_normal_in_.data(), d_normal_in_.size(), DIM,
                                    MemSpace::Device);
         dev_tree_->Broadcast("pdmk_normal");
     }

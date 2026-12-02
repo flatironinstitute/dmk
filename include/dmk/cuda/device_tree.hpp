@@ -58,9 +58,10 @@ class PtTree {
 
     void AddParticles(const std::string &name, const Real *coord, Long n, MemSpace space);
 
-    /** `n` is the element count, `dof * Nlocal[particle_name]`; an existing set of the name is replaced. */
+    /** `dof` values per particle, the same on every rank; `n` is the element count, `dof * Nlocal[particle_name]`.
+     * An existing set of the name is replaced. */
     void AddParticleData(const std::string &data_name, const std::string &particle_name, const Real *data, Long n,
-                         MemSpace space);
+                         Long dof, MemSpace space);
 
     /** `dof` unwritten values per particle, to be filled through the view `Data` returns. */
     void AddParticleData(const std::string &data_name, const std::string &particle_name, Long dof);
