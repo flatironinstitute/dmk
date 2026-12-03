@@ -6,11 +6,16 @@
 
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -208,11 +213,52 @@ void create_cache_directories(const std::filesystem::path &path) {
     }
 }
 
+struct PreloadedCache {
+    std::mutex mutex;
+    std::optional<std::filesystem::path> path;
+    std::map<std::string, CachedTuneResult> entries;
+    bool writer = true;
+};
+
+PreloadedCache &preloaded_cache() {
+    static PreloadedCache cache;
+    return cache;
+}
+
 } // namespace
+
+std::string read_tuning_cache(const std::filesystem::path &path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void preload_tuning_cache(const std::filesystem::path &path, const std::string &contents, bool writer) {
+    std::map<std::string, CachedTuneResult> entries;
+    std::istringstream in(contents);
+    std::string line;
+    while (std::getline(in, line))
+        if (auto parsed = parse_cache_line(line))
+            entries[parsed->key] = std::move(*parsed);
+
+    auto &cache = preloaded_cache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.path = path;
+    cache.entries = std::move(entries);
+    cache.writer = writer;
+}
 
 JsonTuningCache::JsonTuningCache(std::filesystem::path path) : path_(std::move(path)) {}
 
 std::optional<CachedTuneResult> JsonTuningCache::get(const std::string &key) {
+    {
+        auto &cache = preloaded_cache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.path == path_) {
+            const auto it = cache.entries.find(key);
+            return it == cache.entries.end() ? std::nullopt : std::optional<CachedTuneResult>(it->second);
+        }
+    }
+
     std::ifstream in(path_);
     if (!in) {
         return std::nullopt;
@@ -230,15 +276,33 @@ std::optional<CachedTuneResult> JsonTuningCache::get(const std::string &key) {
 }
 
 void JsonTuningCache::put(const CachedTuneResult &result) {
+    {
+        auto &cache = preloaded_cache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.path == path_) {
+            cache.entries[result.key] = result;
+            if (!cache.writer)
+                return;
+        }
+    }
+
     if (path_.has_parent_path()) {
         create_cache_directories(path_.parent_path());
     }
 
-    std::ofstream out(path_, std::ios::app);
-    if (!out) {
+    // One write() per line, so concurrent appenders cannot interleave within it.
+    std::ostringstream line;
+    append_json_line(line, result);
+    const std::string text = line.str();
+    const int fd = ::open(path_.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0666);
+    if (fd < 0) {
         throw std::runtime_error("JsonTuningCache: failed to open " + path_.string());
     }
-    append_json_line(out, result);
+    const bool complete = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+    ::close(fd);
+    if (!complete) {
+        throw std::runtime_error("JsonTuningCache: failed to write " + path_.string());
+    }
 }
 
 std::filesystem::path default_tuning_cache_path() {
@@ -359,7 +423,12 @@ void log_tune_result(const std::string &kernel, const TuningParams &params, doub
 
 double precompile_candidates(const std::string &kernel, const std::function<void(const TuningParams &)> &precompile,
                              const std::vector<TuningParams> &candidates) {
+    // The cores this process is bound to, which under MPI is its share of the node.
     unsigned n_threads = std::thread::hardware_concurrency();
+    cpu_set_t affinity;
+    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
+        n_threads = CPU_COUNT(&affinity);
+    }
     if (const char *env = std::getenv("DMK_JIT_COMPILE_THREADS")) {
         n_threads = std::strtoul(env, nullptr, 10);
     }
