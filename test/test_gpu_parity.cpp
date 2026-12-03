@@ -527,7 +527,9 @@ TEST_CASE_GENERIC("[GPU] 3d DMK_NO_RESULT leaves the other point set unchanged",
     constexpr int n_dim = 3, n_src = 20000, n_trg = 20000;
     const std::pair<dmk_ikernel, dmk_eval_type> cases[] = {
         {DMK_LAPLACE, DMK_POTENTIAL_GRAD}, {DMK_LAPLACE_DIPOLE, DMK_POTENTIAL_GRAD}, {DMK_STRESSLET, DMK_VELOCITY}};
-    for (const auto &[kernel, eval] : cases) {
+    for (const auto el : cases) {
+        auto kernel = el.first;
+        auto eval = el.second;
         INFO(dmk::util::to_string(kernel));
         const int odim = dmk::get_kernel_output_dim(n_dim, kernel, eval);
         sctl::Vector<double> r_src, r_trg, rnormal, charges;
