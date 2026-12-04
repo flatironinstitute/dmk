@@ -680,7 +680,7 @@ struct DMKPtTree : public sctl::PtTree<Real, DIM> {
     const int kernel_output_dim_max;
     const int n_tables_up;
     const int n_tables_down;
-    const int n_digits;
+    const int n_digits; ///< digits the near-field residual is fit to: requested, plus one when gradients are evaluated
 
     ExpansionConstants<DIM> expansion_constants;
     FourierData<Real> fourier_data;

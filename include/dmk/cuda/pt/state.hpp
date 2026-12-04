@@ -73,7 +73,7 @@ struct BuildInputs {
         int n_pw2_win = 0;                           ///< (n_pw_win+1)/2
         int n_pw_modes_win = 0;                      ///< PW modes per box (windowed root)
         Real hpw_win = 0;                            ///< windowed plane-wave spacing
-        int n_digits = 0;                            ///< requested accuracy digits (direct coeff generation)
+        int n_digits = 0;                            ///< residual fit digits, tree.n_digits (direct coeff generation)
         double beta = 0;                             ///< PSWF bandwidth (direct coeff generation)
         double fparam = 0;                           ///< kernel param (Yukawa lambda); direct coeff cache key
         int pw2poly_per_level_reals = 0;             ///< = 2*n_pw*n_order
@@ -211,7 +211,7 @@ struct State {
         int n_pw2_win = 0;                    ///< (n_pw_win+1)/2
         int n_pw_modes_win = 0;               ///< PW modes per box (windowed root)
         Real hpw_win = 0;                     ///< windowed PW spacing
-        int n_digits = 0;                     ///< requested accuracy digits (direct coeff generation)
+        int n_digits = 0;                     ///< residual fit digits, tree.n_digits (direct coeff generation)
         double beta = 0;                      ///< PSWF bandwidth (direct coeff generation)
         double fparam = 0;                    ///< kernel param (Yukawa lambda); direct coeff cache key
         int pw2poly_per_level_reals = 0;      ///< flat stride for d_pw2poly_flat
