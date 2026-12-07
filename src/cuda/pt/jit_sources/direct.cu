@@ -43,6 +43,11 @@ struct LevelBinder {
         else
             f(Eval{thresh2, d2max, rsc, cen}, BoolTag<false>{});
     }
+
+    template <typename F>
+    __device__ __forceinline__ static void bind_plain(int, Real thresh2, Real d2max, Real rsc, Real cen, F &&f) {
+        f(Eval{thresh2, d2max, rsc, cen});
+    }
 };
 
 template <int EVAL_LEVEL, int LEVEL0, typename C0, typename... Rest>
@@ -58,6 +63,11 @@ struct LevelBinder<YukawaLevelsCuda<EVAL_LEVEL, LEVEL0, C0, Rest...>> {
             bind_yukawa_level<EVAL_LEVEL, 0, C0, Rest...>(
                 level - LEVEL0, thresh2, d2max, rsc, cen,
                 [&](const auto &evaluator) { f(evaluator, BoolTag<false>{}); });
+    }
+
+    template <typename F>
+    __device__ __forceinline__ static void bind_plain(int level, Real thresh2, Real d2max, Real rsc, Real cen, F &&f) {
+        bind_yukawa_level<EVAL_LEVEL, 0, C0, Rest...>(level - LEVEL0, thresh2, d2max, rsc, cen, (F &&)f);
     }
 };
 
@@ -91,6 +101,104 @@ struct alignas(16) CullVec {
     Real v[16 / sizeof(Real)];
 };
 
+// Newton's third law (N3L != 0). A pair of owned boxes is evaluated once, by the
+// lower-numbered box, which also adds each pair's reaction onto the other box's sources.
+// Summing a broadcast source's reaction across the warp costs about as much as evaluating
+// the pair twice, so instead each lane carries a different source: a warp stages its cull
+// survivors from every such box, 32 at a time, and lane l pairs its target with source
+// (l + k) % 32 at step k, handing that source's running reaction one lane down per step.
+// Only for single-charge, normal-free kernels, whose reaction is the pair's own output
+// with the gradient negated.
+//
+// The rotation, and pairing a warp's targets with 32 gathered nearby sources, follow
+// OpenMM's GPU nonbonded kernel: P. Eastman and V. S. Pande, "Efficient nonbonded
+// interactions for molecular dynamics on a graphics processing unit", J. Comput. Chem.
+// 31(6):1268-1272 (2010), doi:10.1002/jcc.21413.
+
+// Adds one lane's output; a single 16-byte RED where the hardware has one.
+template <int N>
+__device__ __forceinline__ void n3l_add(Real *dst, const Real (&v)[N]) {
+#if __CUDA_ARCH__ >= 900
+    if constexpr (sizeof(Real) == 4 && N == 4) {
+        atomicAdd(reinterpret_cast<float4 *>(dst), make_float4(v[0], v[1], v[2], v[3]));
+        return;
+    }
+#endif
+#pragma unroll
+    for (int k = 0; k < N; ++k)
+        atomicAdd(dst + k, v[k]);
+}
+
+// One batch over the n <= 32 survivors staged in slots [0, n). They are duplicated into
+// [32, 64) so step k reads slot lane + k at a fixed offset; after 32 steps each lane holds
+// the total reaction on the source in its own slot.
+template <int VPS_PAD, typename E>
+__device__ __forceinline__ void n3l_batch(const E &evaluator, Real *stg, const long *stg_out, int n,
+                                          const Real (&xt)[E::SPATIAL_DIM], Real qt, Real (&vt)[E::KERNEL_OUTPUT_DIM],
+                                          Real *pot) {
+    constexpr int SD = E::SPATIAL_DIM;
+    constexpr int KOD = E::KERNEL_OUTPUT_DIM;
+    constexpr int VEC_N = 16 / sizeof(Real);
+    const int lane = threadIdx.x & 31;
+
+    alignas(16) Real d[VPS_PAD];
+    if (lane < n) {
+#pragma unroll
+        for (int v = 0; v < VPS_PAD / VEC_N; ++v)
+            *reinterpret_cast<CullVec *>(&d[v * VEC_N]) =
+                *reinterpret_cast<const CullVec *>(stg + lane * VPS_PAD + v * VEC_N);
+    } else {
+        // Opposite to an idle lane's target, so the two never meet.
+#pragma unroll
+        for (int k = 0; k < VPS_PAD; ++k)
+            d[k] = k < SD ? -kCullFar : Real{0};
+    }
+    const long out = lane < n ? stg_out[lane] : -1;
+#pragma unroll
+    for (int v = 0; v < VPS_PAD / VEC_N; ++v) {
+        *reinterpret_cast<CullVec *>(stg + lane * VPS_PAD + v * VEC_N) =
+            *reinterpret_cast<const CullVec *>(&d[v * VEC_N]);
+        *reinterpret_cast<CullVec *>(stg + (lane + 32) * VPS_PAD + v * VEC_N) =
+            *reinterpret_cast<const CullVec *>(&d[v * VEC_N]);
+    }
+    __syncwarp();
+
+    Real j[KOD] = {};
+    const int next = (lane + 1) & 31;
+#pragma unroll EVAL_UNROLL
+    for (int k = 0; k < 32; ++k) {
+        alignas(16) Real s[VPS_PAD];
+#pragma unroll
+        for (int v = 0; v < VPS_PAD / VEC_N; ++v)
+            *reinterpret_cast<CullVec *>(&s[v * VEC_N]) =
+                *reinterpret_cast<const CullVec *>(stg + (lane + k) * VPS_PAD + v * VEC_N);
+        Real dX[SD];
+#pragma unroll
+        for (int i = 0; i < SD; ++i)
+            dX[i] = xt[i] - s[i];
+        Real U[1][KOD];
+        if (evaluator.template operator()<false>(U, dX)) {
+#pragma unroll
+            for (int c = 0; c < KOD; ++c)
+                vt[c] += U[0][c] * s[SD];
+            j[0] += U[0][0] * qt;
+#pragma unroll
+            for (int c = 1; c < KOD; ++c)
+                j[c] -= U[0][c] * qt;
+        }
+#pragma unroll
+        for (int c = 0; c < KOD; ++c)
+            j[c] = __shfl_sync(kFullWarp, j[c], next);
+    }
+    if (out >= 0) {
+#pragma unroll
+        for (int c = 0; c < KOD; ++c)
+            j[c] *= E::scale_factor;
+        n3l_add(pot + out, j);
+    }
+    __syncwarp();
+}
+
 template <typename Eval, int TILE, int TARGETS, int PREFILTER, int CULL_TILE>
 __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real> a) {
     static_assert(TARGETS > 0, "TARGETS_PER_THREAD must be positive");
@@ -114,6 +222,11 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     constexpr int VEC_N = 16 / sizeof(Real);
     constexpr int VPS_PAD = ((VPS + VEC_N - 1) / VEC_N) * VEC_N;
 
+    static_assert(!N3L || (PREFILTER == 3 && NSG == 1 && TARGETS == 1 && STAGE_SRC == 0 && !PERIODIC &&
+                           KERNEL_INPUT_DIM == 1 && NORMAL_DIM == 0),
+                  "N3L needs the warp-wide data-compacting cull, one unstaged, non-periodic target per lane, "
+                  "and a single-charge kernel");
+
     extern __shared__ __align__(16) unsigned char smem_raw[];
     Real *smem = reinterpret_cast<Real *>(smem_raw);
 
@@ -122,9 +235,17 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     // prove alignment of a dynamically offset pointer.
     Real *s_cull_dat = nullptr;
     int *s_cull_idx = nullptr;
+    [[maybe_unused]] Real *n3l_dat = nullptr;
+    [[maybe_unused]] long *n3l_out = nullptr;
     if constexpr (PREFILTER == 3) {
         s_cull_dat = smem;
         smem += (blockDim.x / 32) * NSG * 32 * VPS_PAD;
+        if constexpr (N3L) {
+            n3l_dat = smem + (threadIdx.x >> 5) * 64 * VPS_PAD;
+            smem += (blockDim.x / 32) * 64 * VPS_PAD;
+            n3l_out = reinterpret_cast<long *>(smem) + (threadIdx.x >> 5) * 32;
+            smem += (blockDim.x / 32) * 32 * sizeof(long) / sizeof(Real);
+        }
     } else if constexpr (PREFILTER != 0) {
         s_cull_idx = reinterpret_cast<int *>(smem);
         smem += ((blockDim.x / 32) * NSG * 32 * sizeof(int) + sizeof(Real) - 1) / sizeof(Real);
@@ -208,14 +329,21 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
                     xt[q][k] = r_targets[t * SPATIAL_DIM + k];
                 }
             } else {
-                // The AABB reduce reads every lane's xt, so it must not be garbage.
+                // The AABB reduce reads every lane's xt, so it must not be garbage. Under N3L an
+                // idle lane still evaluates pairs, so its target must be out of everyone's range.
                 if constexpr (PREFILTER != 0) {
 #pragma unroll
                     for (int k = 0; k < SPATIAL_DIM; ++k) {
-                        xt[q][k] = Real{0};
+                        xt[q][k] = N3L ? kCullFar : Real{0};
                     }
                 }
             }
+        }
+
+        [[maybe_unused]] Real qt = Real{0};
+        if constexpr (N3L) {
+            if (active_target[0])
+                qt = a.charge_flat[a.charge_offsets[trg_box] + target_idx[0]];
         }
 
         Real vt[TARGETS][KERNEL_OUTPUT_DIM];
@@ -259,14 +387,41 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
             __syncwarp();
         }
 
-        for (int li = 0; li < n_list1; ++li) {
-            const int src_box = a.list1_flat[trg_box * a.nlist1_stride + li];
+        // N3L survivors staged but not yet evaluated, and the level they were culled at. A
+        // batch holds one level, and the extra final iteration evaluates what is left.
+        [[maybe_unused]] int n_pend = 0;
+        [[maybe_unused]] int pend_level = 0;
+        for (int li = 0; li < n_list1 + N3L; ++li) {
+            const bool last = N3L && li == n_list1;
+            const int src_box = last ? trg_box : a.list1_flat[trg_box * a.nlist1_stride + li];
 
             int src_level = a.box_levels[src_box];
             if (a.ifpwexp[src_box] && src_box == trg_box) {
                 src_level = src_level + 1;
             } else if (src_level < trg_level) {
                 src_level = trg_level;
+            }
+
+            // Under the src pass target_counts holds owned sources, so it marks the boxes that
+            // have a block of their own; ghosts stay one-sided.
+            [[maybe_unused]] bool fwd = false;
+            if constexpr (N3L) {
+                const bool owned = !last && a.target_counts[src_box] > 0;
+                if (owned && src_box < trg_box)
+                    continue;
+                fwd = owned && src_box > trg_box;
+                if (n_pend > 0 && (last || (fwd && src_level != pend_level))) {
+                    LevelBinder<Eval>::bind_plain(
+                        pend_level, a.thresh2, a.direct_d2max[pend_level], a.direct_rsc[pend_level],
+                        a.direct_cen[pend_level], [&](const auto &evaluator) {
+                            n3l_batch<VPS_PAD>(evaluator, n3l_dat, n3l_out, n_pend, xt[0], qt, vt[0], a.pot_flat);
+                        });
+                    n_pend = 0;
+                }
+                if (last)
+                    break;
+                if (fwd)
+                    pend_level = src_level;
             }
 
             const int n_src = a.src_counts[src_box];
@@ -421,6 +576,47 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 #pragma unroll
                                     for (int k = VPS; k < CULL_SRC_N; ++k)
                                         cull_src[k] = Real{0};
+                                }
+                            }
+
+                            if constexpr (N3L && !check_min.value) {
+                                if (fwd) {
+                                    // The in_tile load above can leave the warp split, and the
+                                    // batch's shuffles would then run in their divergent fallback.
+                                    __syncwarp();
+                                    const Real *box = s_cull_box + warp * 2 * SPATIAL_DIM;
+                                    Real d2 = Real{0};
+                                    if (in_tile) {
+#pragma unroll
+                                        for (int k = 0; k < SPATIAL_DIM; ++k) {
+                                            const Real gap =
+                                                cull_max(Real{0}, fabs(cull_src[k] - box[k]) - box[SPATIAL_DIM + k]);
+                                            d2 = fma(gap, gap, d2);
+                                        }
+                                    }
+                                    const bool keep = in_tile && (d2 < d2cull);
+                                    const unsigned m = __ballot_sync(kFullWarp, keep);
+                                    const int slot = n_pend + __popc(m & ((1u << lane) - 1));
+                                    const auto stage = [&](int sl) {
+#pragma unroll
+                                        for (int v = 0; v < VPS_PAD / VEC_N; ++v)
+                                            *reinterpret_cast<CullVec *>(n3l_dat + sl * VPS_PAD + v * VEC_N) =
+                                                *reinterpret_cast<const CullVec *>(&cull_src[v * VEC_N]);
+                                        n3l_out[sl] = a.pot_offsets[src_box] + long(s) * KERNEL_OUTPUT_DIM;
+                                    };
+                                    if (keep && slot < 32)
+                                        stage(slot);
+                                    n_pend += __popc(m);
+                                    __syncwarp();
+                                    if (n_pend >= 32) {
+                                        n3l_batch<VPS_PAD>(evaluator, n3l_dat, n3l_out, 32, xt[0], qt, vt[0],
+                                                           a.pot_flat);
+                                        if (keep && slot >= 32)
+                                            stage(slot - 32);
+                                        n_pend -= 32;
+                                        __syncwarp();
+                                    }
+                                    continue;
                                 }
                             }
 
@@ -607,9 +803,17 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 #pragma unroll
         for (int q = 0; q < TARGETS; ++q) {
             if (active_target[q]) {
+                if constexpr (N3L) {
+                    // Other blocks add their reactions to these targets too.
 #pragma unroll
-                for (int k = 0; k < KERNEL_OUTPUT_DIM; ++k) {
-                    pot_targets[target_idx[q] * KERNEL_OUTPUT_DIM + k] = vt[q][k] * scale_factor;
+                    for (int k = 0; k < KERNEL_OUTPUT_DIM; ++k)
+                        vt[q][k] *= scale_factor;
+                    n3l_add(pot_targets + target_idx[q] * KERNEL_OUTPUT_DIM, vt[q]);
+                } else {
+#pragma unroll
+                    for (int k = 0; k < KERNEL_OUTPUT_DIM; ++k) {
+                        pot_targets[target_idx[q] * KERNEL_OUTPUT_DIM + k] = vt[q][k] * scale_factor;
+                    }
                 }
             }
         }
