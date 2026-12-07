@@ -164,7 +164,8 @@ __global__ void k_eval_flags_offsets(const sctl::Long *__restrict__ parent, cons
                 v = 1;
         }
     }
-    out[b] = v;
+    if (out) // null when only the counts move (uniform mode): the flag gates the fixed work lists
+        out[b] = v;
 
     const Counts3 s = off[b];
     offsets[off_r_src_halo * n_boxes + b] = DIM * s.halo;

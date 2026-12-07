@@ -288,7 +288,12 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     const int warp = threadIdx.x >> 5;
     const int cull_group = lane / CULL_TILE;
 
-    const int trg_box_idx = blockIdx.x;
+    // Each group of BLOCK_SIZE / BOXES_PER_BLOCK threads (whole warps) takes its own target box,
+    // so small boxes do not idle most of a block. Only warp collectives sync, so groups never wait.
+    static_assert(BOXES_PER_BLOCK == 1 || !STAGE, "several boxes per block need the unstaged path");
+    const int group_size = blockDim.x / BOXES_PER_BLOCK;
+    const int gtid = threadIdx.x % group_size;
+    const int trg_box_idx = blockIdx.x * BOXES_PER_BLOCK + threadIdx.x / group_size;
     if (trg_box_idx >= a.n_work) {
         return;
     }
@@ -305,11 +310,11 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     const Real *__restrict__ r_targets = a.r_target_flat + a.r_target_offsets[trg_box];
     Real *__restrict__ pot_targets = a.pot_flat + a.pot_offsets[trg_box];
 
-    const int target_stride = blockDim.x * TARGETS;
+    const int target_stride = group_size * TARGETS;
     const int n_target_rounds = (n_targets + target_stride - 1) / target_stride;
 
     for (int tr = 0; tr < n_target_rounds; ++tr) {
-        const int t_base = tr * target_stride + threadIdx.x;
+        const int t_base = tr * target_stride + gtid;
 
         bool active_target[TARGETS];
         int target_idx[TARGETS];
@@ -318,7 +323,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 
 #pragma unroll
         for (int q = 0; q < TARGETS; ++q) {
-            const int t = t_base + q * blockDim.x;
+            const int t = t_base + q * group_size;
             const bool active = t < n_targets;
             active_target[q] = active;
             target_idx[q] = t;

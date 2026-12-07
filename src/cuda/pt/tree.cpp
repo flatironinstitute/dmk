@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace dmk::cuda::pt {
 namespace {
@@ -365,8 +366,30 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         constexpr bool balance21 = true;
         constexpr int halo = 0;
         const auto periodicity = params.use_periodic ? sctl::Periodicity::XYZ : sctl::Periodicity::NONE;
-        dev_tree_->UpdateRefinement(src, n_src_local_, device_tree::MemSpace::Device, params.n_per_leaf, balance21,
-                                    periodicity, halo);
+        if (const char *u = std::getenv("DMK_UNIFORM_LEVEL"))
+            uniform_level_ = std::atoi(u);
+        if (uniform_level_ > 0) {
+            if (comm.Size() > 1)
+                throw api_error(DMK_ERR_INVALID_ARGUMENT, "DMK_UNIFORM_LEVEL is single-rank only");
+            // A complete tree to depth L: with one anchor at each level-L leaf centre, every box above
+            // L holds at least 2^DIM anchors and splits, and every level-L box holds one.
+            const long side = 1L << uniform_level_;
+            const long n_leaves = sctl::pow<DIM>(side);
+            std::vector<Real> h(n_leaves * DIM);
+            for (long i = 0; i < n_leaves; ++i)
+                for (long d = 0, r = i; d < DIM; ++d, r /= side)
+                    h[i * DIM + d] = (Real(r % side) + Real(0.5)) / Real(side);
+            cuda_helpers::DeviceBuffer<Real> anchors;
+            anchors.upload(h.data(), h.size());
+            dev_tree_->UpdateRefinement(anchors.data(), n_leaves, device_tree::MemSpace::Device, 1, false, periodicity,
+                                        halo);
+            const long n_nodes = (sctl::pow<DIM>(2 * side) - 1) / (sctl::pow<DIM>(2L) - 1);
+            if ((long)dev_tree_->NodeMID().size() != n_nodes)
+                throw api_error(DMK_ERR_INTERNAL, "DMK_UNIFORM_LEVEL: the refinement is not a complete tree");
+        } else {
+            dev_tree_->UpdateRefinement(src, n_src_local_, device_tree::MemSpace::Device, params.n_per_leaf, balance21,
+                                        periodicity, halo);
+        }
         // The AoS node arrays are kept for debugging (the tree dump); everything else reads the
         // device tree directly.
         if ((params.debug_flags & DMK_DEBUG_DUMP_TREE) || util::env_is_set("DMK_DEBUG_DUMP_TREE"))
@@ -376,6 +399,18 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         tree_->metadata_for_gpu(mid.size() ? max_depth<DIM>(mid.data(), mid.size()) + 1 : 1);
     }
     place(src, r_trg);
+    if (uniform_level_ > 0) { // the work lists drop empty leaves, and uniform mode never rebuilds them
+        std::span<const sctl::Long> cnt;
+        dev_tree_->Data("pdmk_src", cnt);
+        std::vector<sctl::Long> h(cnt.size());
+        DMK_CHECK_CUDA(cudaMemcpy(h.data(), cnt.data(), h.size() * sizeof(sctl::Long), cudaMemcpyDeviceToHost));
+        const long n_leaves = sctl::pow<DIM>(1L << uniform_level_);
+        const long empty = n_leaves - std::count_if(h.begin(), h.end(), [](sctl::Long c) { return c != 0; });
+        if (empty)
+            throw api_error(DMK_ERR_INVALID_ARGUMENT, "DMK_UNIFORM_LEVEL=" + std::to_string(uniform_level_) + ": " +
+                                                          std::to_string(empty) + " of " + std::to_string(n_leaves) +
+                                                          " leaves are empty; use a shallower level");
+    }
     cuda_helpers::check_device_errors("tree create");
 }
 
@@ -393,6 +428,16 @@ void Tree<Real, DIM>::update_points(const sctl::Vector<Real> &r_src, const sctl:
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::place(const Real *src, const sctl::Vector<Real> &r_trg) {
+    add_particles(src, r_trg);
+    // Uniform mode is single-rank, so the owned counts are the caller's.
+    if (uniform_level_ > 0 && state_ && n_src_local_ == tree_->n_src_owned && n_trg_local_ == tree_->n_trg_owned)
+        refresh_particles();
+    else
+        build_metadata();
+}
+
+template <typename Real, int DIM>
+void Tree<Real, DIM>::add_particles(const Real *src, const sctl::Vector<Real> &r_trg) {
     using MemSpace = device_tree::MemSpace;
     const cudaStream_t stream = 0;
     const auto &comm = GetComm();
@@ -415,6 +460,67 @@ void Tree<Real, DIM>::place(const Real *src, const sctl::Vector<Real> &r_trg) {
         }
         dev_tree_->Broadcast("pdmk_src");
     }
+}
+
+template <typename Real, int DIM>
+void Tree<Real, DIM>::fill_box_status_inputs(BoxStatusInputs<DIM> &bi, sctl::Long node_begin, sctl::Long node_end) {
+    const auto lists = dev_tree_->Lists();
+    bi.d_mid = dev_tree_->NodeMID().data();
+    bi.d_parent = lists.parent.data();
+    bi.d_child = lists.child.data();
+    bi.d_nbr = lists.nbr.data();
+    bi.d_attr = dev_tree_->NodeAttrs().data();
+    std::span<const sctl::Long> cnt;
+    dev_tree_->Data("pdmk_src", cnt);
+    bi.d_src_cnt_with_halo = cnt.data();
+    if (n_trg_local_) {
+        dev_tree_->Data("pdmk_trg", cnt);
+        bi.d_trg_cnt_owned = cnt.data();
+    }
+    bi.owned_begin = node_begin;
+    bi.owned_end = node_end;
+    bi.n_boxes = tree_->n_boxes();
+    bi.charge_dof = tree_->kernel_input_dim;
+    bi.n_tables_up = tree_->n_tables_up;
+    bi.dof_src = tree_->kernel_output_dim_src;
+    bi.dof_trg = tree_->kernel_output_dim_trg;
+}
+
+template <typename Real, int DIM>
+void Tree<Real, DIM>::refresh_particles() {
+    const cudaStream_t stream = 0;
+    {
+        NvtxPass gprof("box_status", stream);
+        sctl::Long node_begin = 0;
+        sctl::Long node_end = 0;
+        dev_tree_->OwnedRange(node_begin, node_end);
+        BoxStatusInputs<DIM> bi;
+        fill_box_status_inputs(bi, node_begin, node_end);
+        BoxStatusOutputs bo = md_->bo; // the arrays the state adopted, rewritten in place
+        bo.d_iftensprodeval = nullptr;
+        bo.n_zero = 0;
+        box_status<DIM>(bi, bo);
+    }
+    {
+        NvtxPass gprof("scatter_charges", stream);
+        scatter_charges();
+    }
+    // registering particle data may have moved the tree's arena
+    auto &p = state_->particles;
+    p.d_r_src = dev_tree_->Data("pdmk_src");
+    if (n_trg_local_)
+        p.d_r_trg = dev_tree_->Data("pdmk_trg");
+    p.d_r_src_owned = p.d_r_src.subspan(DIM * tree_->n_src_before_owned, DIM * tree_->n_src_owned);
+    state_->scratch.d_proxy_coeffs_upward = dev_tree_->Data("proxy_coeffs");
+    bind_charges();
+}
+
+template <typename Real, int DIM>
+void Tree<Real, DIM>::build_metadata() {
+    const cudaStream_t stream = 0;
+    const auto &comm = GetComm();
+    const auto &params = tree_->params;
+    const sctl::Long n_trg = n_trg_local_;
     sctl::Long node_begin = 0;
     sctl::Long node_end = 0;
     { // adopt its nodes
@@ -436,13 +542,8 @@ void Tree<Real, DIM>::place(const Real *src, const sctl::Vector<Real> &r_trg) {
         sctl::Profile::Scoped profile("box_status", &comm);
         md_->allocate(nb, stride, params.use_periodic);
         if (nb) {
-            const auto lists = dev_tree_->Lists();
             BoxStatusInputs<DIM> bi;
-            bi.d_mid = dev_tree_->NodeMID().data();
-            bi.d_parent = lists.parent.data();
-            bi.d_child = lists.child.data();
-            bi.d_nbr = lists.nbr.data();
-            bi.d_attr = dev_tree_->NodeAttrs().data();
+            fill_box_status_inputs(bi, node_begin, node_end);
             // A node another rank refined can be a leaf here, so with several ranks a box's
             // (refined, owned sources under) is summed over every rank holding it.
             if (comm.Size() > 1)
@@ -459,20 +560,6 @@ void Tree<Real, DIM>::place(const Real *src, const sctl::Vector<Real> &r_trg) {
                     const auto pairs = dev_tree_->Data("node_status", cnt);
                     node_status_global<Real>(pairs.data(), cnt.data(), nb, o);
                 };
-            std::span<const sctl::Long> cnt;
-            dev_tree_->Data("pdmk_src", cnt);
-            bi.d_src_cnt_with_halo = cnt.data();
-            if (n_trg) {
-                dev_tree_->Data("pdmk_trg", cnt);
-                bi.d_trg_cnt_owned = cnt.data();
-            }
-            bi.owned_begin = node_begin;
-            bi.owned_end = node_end;
-            bi.n_boxes = nb;
-            bi.charge_dof = tree_->kernel_input_dim;
-            bi.n_tables_up = tree_->n_tables_up;
-            bi.dof_src = tree_->kernel_output_dim_src;
-            bi.dof_trg = tree_->kernel_output_dim_trg;
             box_status<DIM>(bi, md_->bo);
         }
     }

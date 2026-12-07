@@ -26,6 +26,8 @@ void bind_gpu_device(int device_id);
 /// needs its layout.
 template <typename Real, int DIM>
 struct DeviceMetadata;
+template <int DIM>
+struct BoxStatusInputs;
 
 template <typename Real, int DIM>
 class Tree {
@@ -48,6 +50,12 @@ class Tree {
     /// Everything that follows the points: the particle sets, the per-box metadata from their
     /// counts, and the eval state. `src` is on the device; the charges are already staged.
     void place(const Real *src, const sctl::Vector<Real> &r_trg);
+    void add_particles(const Real *src, const sctl::Vector<Real> &r_trg);
+    void build_metadata();
+    /// Uniform mode: the metadata of a complete tree is fixed by its topology, so new points only
+    /// change the per-box counts and particle offsets, and the views into the tree's storage.
+    void refresh_particles();
+    void fill_box_status_inputs(BoxStatusInputs<DIM> &bi, sctl::Long node_begin, sctl::Long node_end);
     /// Starts the caller's charges (and normals) across on their own stream; scatter_charges waits
     /// on them. From a page-locked buffer this is a DMA the tree build hides; a pageable buffer still
     /// costs the driver's staging copy on the host, so callers refilling one buffer should register it.
@@ -63,6 +71,7 @@ class Tree {
     sctl::Long n_trg_local_ = 0; ///< targets this rank last supplied
     int charge_dof_ = 0;
     bool stresslet_ = false;
+    int uniform_level_ = 0; ///< DMK_UNIFORM_LEVEL: a complete tree to this depth, 0 for adaptive
     device_tree::MemSpace space_ = device_tree::MemSpace::Host;  ///< where the caller's arrays live
     cuda_helpers::DeviceBuffer<Real> d_charge_in_, d_normal_in_; ///< the caller's arrays, user order
     cuda_helpers::DeviceEvent charge_ready_;                     ///< the staging copies have landed

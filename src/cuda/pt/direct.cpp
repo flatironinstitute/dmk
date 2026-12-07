@@ -245,7 +245,9 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             DMK_CHECK_CUDA(cudaMemsetAsync(args.pot_flat, 0, s.outputs.pot_src_size * sizeof(Real), st));
         const std::size_t shared_bytes =
             shared_bytes_for(config.at("SRC_TILE"), config.at("BLOCK_SIZE"), config.at("TARGETS_PER_THREAD"), n3l);
-        kernel->launch(dim3(args.n_work, 1, 1), dim3(config.at("BLOCK_SIZE"), 1, 1), shared_bytes, st, args);
+        const int bpb = config.count("BOXES_PER_BLOCK") ? config.at("BOXES_PER_BLOCK") : 1;
+        kernel->launch(dim3((args.n_work + bpb - 1) / bpb, 1, 1), dim3(config.at("BLOCK_SIZE"), 1, 1), shared_bytes, st,
+                       args);
     };
 
     // Bake coefficients, tune, and compile for one eval level. `bench_args` supplies
@@ -332,6 +334,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             key.sm_minor = cache.sm_minor();
             key.params = cfg;
             key.params.emplace("N3L", 0);
+            key.params.emplace("BOXES_PER_BLOCK", 1);
             // Emitted into the source as `constexpr int PERIODIC` and folded into the
             // module cache key, which the coefficient-derived kernel_name cannot
             // distinguish: the two variants bake identical coefficients.
@@ -352,8 +355,9 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             {"SRC_TILE", {16, 32, 64, 96, 128, 192, 256}},
             {"BLOCK_SIZE", {64, 128, 256, 512}},
             {"TARGETS_PER_THREAD", {1, 2, 3, 4}},
+            {"BOXES_PER_BLOCK", {1, 2, 4, 8}},
         };
-        TuningParams defaults{{"SRC_TILE", 32}, {"BLOCK_SIZE", 128}, {"TARGETS_PER_THREAD", 1}};
+        TuningParams defaults{{"SRC_TILE", 32}, {"BLOCK_SIZE", 128}, {"TARGETS_PER_THREAD", 1}, {"BOXES_PER_BLOCK", 1}};
         if (n3l_ok) {
             space.push_back({"N3L", {0, 1}});
             defaults["N3L"] = 1;
@@ -363,6 +367,10 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             const int st = p.at("SRC_TILE"), bs = p.at("BLOCK_SIZE"), tg = p.at("TARGETS_PER_THREAD");
             const bool n3l = p.count("N3L") && p.at("N3L");
             if (st <= 0 || bs <= 0 || bs > prop.maxThreadsPerBlock || bs % 32 != 0 || tg < 1 || tg > 4)
+                return false;
+            // Several boxes per block: whole warps each, and no block barrier (the unstaged cull).
+            const int bpb = p.at("BOXES_PER_BLOCK");
+            if (bs % (32 * bpb) != 0 || (bpb > 1 && (prefilter != 3 || stage_src)))
                 return false;
             // Unstaged, SRC_TILE reaches nothing, so collapse the axis instead of timing the
             // same kernel seven times.
