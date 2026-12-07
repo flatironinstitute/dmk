@@ -97,12 +97,12 @@ typedef struct pdmk_params {
     ///< CUDA device to run on when eval_path is GPU. A process is pinned to the first device
     ///< it uses (the JIT module caches are per-device); typical MPI use is one device per rank.
     int gpu_device_id DMK_DEFAULT(0);
-    ///< Where every array passed for a tree lives: the create inputs, the update_charges inputs and
-    ///< the eval outputs, and likewise for pdmk/pdmkf. DMK_MEMORY_DEVICE requires eval_path GPU and
-    ///< takes CUDA device (or managed) pointers on gpu_device_id, laid out as the host arrays are.
-    ///< The pointers are not checked, and DMK does not wait on the caller's streams: writes to the
-    ///< inputs must be complete before the call. Inputs may be reused, and outputs are complete,
-    ///< once the call returns. pdmk_direct and ESP take host arrays only.
+    ///< Where every array passed for a tree lives: the create, update_charges and update_points
+    ///< inputs and the eval outputs, and likewise for pdmk/pdmkf. DMK_MEMORY_DEVICE requires
+    ///< eval_path GPU and takes CUDA device (or managed) pointers on gpu_device_id, laid out as the
+    ///< host arrays are. The pointers are not checked, and DMK does not wait on the caller's
+    ///< streams: writes to the inputs must be complete before the call. Inputs may be reused, and
+    ///< outputs are complete, once the call returns. pdmk_direct and ESP take host arrays only.
     dmk_memory_space memory_space DMK_DEFAULT(DMK_MEMORY_HOST);
 } pdmk_params;
 // clang-format on
@@ -198,6 +198,16 @@ dmk_error pdmk_espf(dmk_communicator comm, pdmk_esp_params params, int n, const 
 
 dmk_error pdmk_tree_update_charges(pdmk_tree tree, const double *charge, const double *normal);
 dmk_error pdmk_tree_update_chargesf(pdmk_tree tree, const float *charge, const float *normal);
+
+// Replace the points and their charges, with arrays as create takes them; the counts may change.
+// The GPU path keeps the tree's refinement and bins the new points into its leaves, which skips
+// most of a build: the points must still lie in the unit box, and as they move the leaves drift
+// from n_per_leaf, which costs time, not accuracy. When to rebuild (destroy and create) is the
+// caller's choice. The CPU path rebuilds on every call.
+dmk_error pdmk_tree_update_points(pdmk_tree tree, int n_src, const double *r_src, const double *charge,
+                                  const double *normal, int n_trg, const double *r_trg);
+dmk_error pdmk_tree_update_pointsf(pdmk_tree tree, int n_src, const float *r_src, const float *charge,
+                                   const float *normal, int n_trg, const float *r_trg);
 
 void pdmk_tree_destroy(pdmk_tree tree);
 dmk_error pdmk_tree_eval(pdmk_tree tree, double *pot_src, double *pot_trg);

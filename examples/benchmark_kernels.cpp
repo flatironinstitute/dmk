@@ -76,6 +76,7 @@ struct Config {
     bool bench_build = false;
     bool bench_eval = true;
     bool bench_update_charges = false;
+    bool bench_update_points = false;
     bool device_arrays = false;
 
     // ESP only
@@ -476,14 +477,37 @@ double run_update_charges(pdmk_tree tree, const Real *charges, const Real *norma
     return ft - st;
 }
 
+/// The tree's own points again: the steady-state cost of binning into a kept topology.
+template <typename Real>
+double run_update_points(pdmk_tree tree, int n_src, const Real *r_src, const Real *charges, const Real *normal,
+                         int n_trg, const Real *r_trg) {
+#ifdef DMK_HAVE_MPI
+    MPI_Barrier(MYCOMM);
+#endif
+
+    double st = omp_get_wtime();
+    int rc;
+    if constexpr (std::is_same_v<Real, float>)
+        rc = pdmk_tree_update_pointsf(tree, n_src, r_src, charges, normal, n_trg, r_trg);
+    else
+        rc = pdmk_tree_update_points(tree, n_src, r_src, charges, normal, n_trg, r_trg);
+    double ft = omp_get_wtime();
+
+    if (rc != 0) {
+        std::cerr << "pdmk_tree_update_points failed with rc=" << rc << ": " << pdmk_last_error_message() << "\n";
+        std::exit(1);
+    }
+    return ft - st;
+}
+
 void print_build_csv_header(std::ostream &os) { os << "build_time,build_pts_s,build_pts_s_rank,build_pts_s_thread"; }
 
 void print_build_csv_row(const TimingResult &t, std::ostream &os) {
     os << t.elapsed << "," << t.pts_per_sec << "," << t.pts_per_sec_per_rank << "," << t.pts_per_sec_per_thread;
 }
 
-void print_update_csv_header(std::ostream &os) {
-    os << "update_time,update_pts_s,update_pts_s_rank,update_pts_s_thread";
+void print_update_csv_header(std::ostream &os, const std::string &name) {
+    os << name << "_time," << name << "_pts_s," << name << "_pts_s_rank," << name << "_pts_s_thread";
 }
 
 void print_update_csv_row(const TimingResult &t, std::ostream &os) {
@@ -519,6 +543,7 @@ void print_dmk_config_comment(const Config &cfg, int np, int n_threads, std::ost
            << "# bench_build:          " << cfg.bench_build << "\n"
            << "# bench_eval:           " << cfg.bench_eval << "\n"
            << "# bench_update_charges: " << cfg.bench_update_charges << "\n"
+           << "# bench_update_points:  " << cfg.bench_update_points << "\n"
            << "# device_arrays:        " << cfg.device_arrays << "\n";
 }
 
@@ -1049,20 +1074,51 @@ void run_dmk_benchmark(Config cfg) {
     }
 
     pdmk_tree tree = nullptr;
-    if (cfg.bench_update_charges || cfg.bench_eval)
+    if (cfg.bench_update_charges || cfg.bench_update_points || cfg.bench_eval)
         tree = create_tree();
 
     if (cfg.bench_update_charges) {
         if (pb.rank == 0) {
             if (!cfg.bench_build)
                 print_dmk_config_comment(cfg, pb.np, pb.n_threads, std::cout);
-            print_update_csv_header(std::cout);
+            print_update_csv_header(std::cout, "update");
             std::cout << std::flush;
         }
         for (int run = 0; run < cfg.n_runs; ++run) {
             sctl::Profile::reset();
             const Real *normal_ptr = (cfg.kernel == DMK_STRESSLET) ? normals : nullptr;
             double dt = run_update_charges<Real>(tree, charges, normal_ptr);
+            TimingResult t = make_timing(dt, n_src, pb.n_src_per_rank, pb.n_threads);
+
+            if (run == 0) {
+                if (pb.rank == 0)
+                    std::cout << ",";
+                pdmk_print_profile_data(MYCOMM, 'h');
+                if (pb.rank == 0)
+                    std::cout << "\n";
+            }
+
+            if (pb.rank == 0) {
+                print_update_csv_row(t, std::cout);
+                std::cout << ",";
+            }
+            pdmk_print_profile_data(MYCOMM, 'c');
+            if (pb.rank == 0)
+                std::cout << "\n" << std::flush;
+        }
+    }
+
+    if (cfg.bench_update_points) {
+        if (pb.rank == 0) {
+            if (!cfg.bench_build && !cfg.bench_update_charges)
+                print_dmk_config_comment(cfg, pb.np, pb.n_threads, std::cout);
+            print_update_csv_header(std::cout, "update_points");
+            std::cout << std::flush;
+        }
+        for (int run = 0; run < cfg.n_runs; ++run) {
+            sctl::Profile::reset();
+            double dt =
+                run_update_points<Real>(tree, pb.n_src_per_rank, r_src, charges, normals, pb.n_trg_per_rank, r_trg);
             TimingResult t = make_timing(dt, n_src, pb.n_src_per_rank, pb.n_threads);
 
             if (run == 0) {
@@ -1097,7 +1153,7 @@ void run_dmk_benchmark(Config cfg) {
 #endif
 
     if (pb.rank == 0) {
-        if (!cfg.bench_build && !cfg.bench_update_charges)
+        if (!cfg.bench_build && !cfg.bench_update_charges && !cfg.bench_update_points)
             print_dmk_config_comment(cfg, pb.np, pb.n_threads, std::cout);
         print_csv_header(std::cout, cfg.with_grad, pb.with_trg);
         std::cout << std::flush;
@@ -1650,6 +1706,7 @@ enum {
     OPT_BENCH_BUILD,
     OPT_NO_BENCH_EVAL,
     OPT_BENCH_UPDATE_CHARGES,
+    OPT_BENCH_UPDATE_POINTS,
     OPT_PERIODIC,
     OPT_PIN,
     OPT_BENCH_PLAN,
@@ -1673,6 +1730,7 @@ static const struct option long_opts[] = {
     {"bench-build", no_argument, nullptr, OPT_BENCH_BUILD},
     {"no-bench-eval", no_argument, nullptr, OPT_NO_BENCH_EVAL},
     {"bench-update-charges", no_argument, nullptr, OPT_BENCH_UPDATE_CHARGES},
+    {"bench-update-points", no_argument, nullptr, OPT_BENCH_UPDATE_POINTS},
     {"periodic", no_argument, nullptr, OPT_PERIODIC},
     {"pin", no_argument, nullptr, OPT_PIN},
     {"bench-plan", no_argument, nullptr, OPT_BENCH_PLAN},
@@ -1739,6 +1797,8 @@ void print_usage(const char *argv0) {
               << "  --bench-build         Also benchmark tree build time\n"
               << "  --no-bench-eval       Skip eval benchmark, build only\n"
               << "  --bench-update-charges  Also benchmark pdmk_tree_update_charges\n"
+              << "  --bench-update-points   Also benchmark pdmk_tree_update_points on the tree's own points;\n"
+              << "                        the eval that follows then runs on the updated tree\n"
               << "  --device              Inputs and results in device memory, so no timed host transfers (-p g)\n"
               << "\n"
               << "--solver esp only:\n"
@@ -1894,6 +1954,9 @@ Config parse_args(int argc, char *argv[]) {
             break;
         case OPT_BENCH_UPDATE_CHARGES:
             cfg.bench_update_charges = true;
+            break;
+        case OPT_BENCH_UPDATE_POINTS:
+            cfg.bench_update_points = true;
             break;
         case OPT_PERIODIC:
             cfg.use_periodic = true;

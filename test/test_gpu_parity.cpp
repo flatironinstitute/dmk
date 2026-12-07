@@ -1,7 +1,7 @@
 // GPU accuracy against an all-pairs direct sum: each case requires rel_l2 < eps. The accuracy
-// cases run on a self communicator, one rank each; "parity across ranks" at the end is the only
-// case that distributes a solve, and so the only cover for the cross-rank exchanges. The second
-// half of the file covers the GPU brute-force direct sum itself.
+// cases run on a self communicator, one rank each; the two cases "across ranks" at the end are the
+// only ones that distribute a solve, and so the only cover for the cross-rank exchanges. The
+// second half of the file covers the GPU brute-force direct sum itself.
 
 #ifdef DMK_GPU_OFFLOAD
 
@@ -43,6 +43,14 @@ dmk_error update_charges(pdmk_tree tree, const double *charge, const double *nor
 }
 dmk_error update_charges(pdmk_tree tree, const float *charge, const float *normal) {
     return pdmk_tree_update_chargesf(tree, charge, normal);
+}
+dmk_error update_points(pdmk_tree tree, int n_src, const double *r_src, const double *charge, const double *normal,
+                        int n_trg, const double *r_trg) {
+    return pdmk_tree_update_points(tree, n_src, r_src, charge, normal, n_trg, r_trg);
+}
+dmk_error update_points(pdmk_tree tree, int n_src, const float *r_src, const float *charge, const float *normal,
+                        int n_trg, const float *r_trg) {
+    return pdmk_tree_update_pointsf(tree, n_src, r_src, charge, normal, n_trg, r_trg);
 }
 
 std::vector<double> to_std(const auto &v) {
@@ -381,6 +389,85 @@ void check_yukawa_2d_against_host_bessel(double lambda) {
     CHECK(err < 1e-12);
 }
 
+/// New points in a tree refined for others: the tree is refined for points on a surface, then given
+/// a uniform volume of another size, so its leaves are far from n_per_leaf and boxes that were
+/// empty hold points. Each rank checks its slice against the direct sum over the new points, then
+/// again after an update_charges, whose charges are the new ones reversed.
+template <typename Real>
+void check_update_points(double eps, dmk_communicator comm, int rank, int n_ranks) {
+    constexpr int n_dim = 3;
+    const int odim = dmk::get_kernel_output_dim(n_dim, DMK_LAPLACE, DMK_POTENTIAL_GRAD);
+    const auto beg = [n_ranks](int n, int r) { return int((long)n * r / n_ranks); };
+    const auto take = [](const sctl::Vector<Real> &v, int i0, int i1, int dof) {
+        sctl::Vector<Real> out((i1 - i0) * dof);
+        for (int i = 0; i < (i1 - i0) * dof; ++i)
+            out[i] = v[i0 * dof + i];
+        return out;
+    };
+
+    pdmk_params params;
+    params.eps = eps;
+    params.n_dim = n_dim;
+    params.kernel = DMK_LAPLACE;
+    params.eval_src = DMK_POTENTIAL_GRAD;
+    params.eval_trg = DMK_POTENTIAL_GRAD;
+    params.n_per_leaf = 250;
+    params.log_level = 6;
+    params.eval_path = DMK_EVAL_PATH_GPU;
+
+    pdmk_tree tree = nullptr;
+    { // refined for the surface
+        constexpr int n_src = 20000, n_trg = 20000;
+        sctl::Vector<Real> r_src, r_trg, rnormal, charges;
+        dmk::util::init_test_data(n_dim, 1, n_src, n_trg, /*uniform=*/false, /*set_fixed_charges=*/false, r_src, r_trg,
+                                  rnormal, charges, /*seed=*/0);
+        const int s0 = beg(n_src, rank), s1 = beg(n_src, rank + 1), t0 = beg(n_trg, rank), t1 = beg(n_trg, rank + 1);
+        const auto src = take(r_src, s0, s1, n_dim), trg = take(r_trg, t0, t1, n_dim);
+        const auto q = take(charges, s0, s1, 1), nrm = take(rnormal, s0, s1, n_dim);
+        tree = create_tree(comm, params, s1 - s0, &src[0], &q[0], &nrm[0], t1 - t0, &trg[0]);
+        REQUIRE_MESSAGE(tree != nullptr, std::string(pdmk_last_error_message()));
+    }
+
+    constexpr int n_src = 15000, n_trg = 12000;
+    sctl::Vector<Real> r_src, r_trg, rnormal, charges;
+    dmk::util::init_test_data(n_dim, 1, n_src, n_trg, /*uniform=*/true, /*set_fixed_charges=*/false, r_src, r_trg,
+                              rnormal, charges, /*seed=*/1);
+    sctl::Vector<Real> reversed(n_src);
+    for (int i = 0; i < n_src; ++i)
+        reversed[i] = charges[n_src - 1 - i];
+    const int s0 = beg(n_src, rank), s1 = beg(n_src, rank + 1), t0 = beg(n_trg, rank), t1 = beg(n_trg, rank + 1);
+    const auto src = take(r_src, s0, s1, n_dim), trg = take(r_trg, t0, t1, n_dim);
+    const auto nrm = take(rnormal, s0, s1, n_dim);
+    const auto q = take(charges, s0, s1, 1), q_rev = take(reversed, s0, s1, 1);
+    REQUIRE_MESSAGE(update_points(tree, s1 - s0, &src[0], &q[0], &nrm[0], t1 - t0, &trg[0]) == DMK_SUCCESS,
+                    std::string(pdmk_last_error_message()));
+
+    const int n_check = std::min(N_CHECK, std::min(s1 - s0, t1 - t0));
+    const std::vector<double> r_src_d = to_std(r_src), src_d = to_std(src), trg_d = to_std(trg), no_normals;
+    const std::vector<double> r_eval_src(src_d.begin(), src_d.begin() + std::size_t(n_check) * n_dim);
+    const std::vector<double> r_eval_trg(trg_d.begin(), trg_d.begin() + std::size_t(n_check) * n_dim);
+    for (const auto *qs : {&charges, &reversed}) {
+        if (qs == &reversed)
+            REQUIRE_MESSAGE(update_charges(tree, &q_rev[0], nullptr) == DMK_SUCCESS,
+                            std::string(pdmk_last_error_message()));
+        std::vector<Real> pot_src(std::size_t(s1 - s0) * odim), pot_trg(std::size_t(t1 - t0) * odim);
+        REQUIRE_MESSAGE(eval_tree(tree, pot_src.data(), pot_trg.data()) == DMK_SUCCESS,
+                        std::string(pdmk_last_error_message()));
+
+        std::vector<double> ref_src, ref_trg;
+        const std::vector<double> q_d = to_std(*qs);
+        dmk::compute_direct(n_dim, r_src_d, q_d, no_normals, r_eval_src, ref_src, DMK_LAPLACE, DMK_POTENTIAL_GRAD, 0.0);
+        dmk::compute_direct(n_dim, r_src_d, q_d, no_normals, r_eval_trg, ref_trg, DMK_LAPLACE, DMK_POTENTIAL_GRAD, 0.0);
+        VERBOSE_MESSAGE("rank ", rank, "/", n_ranks, " pot rel_l2 src=", rel_l2(pot_src, ref_src, odim, 0, 1),
+                        " trg=", rel_l2(pot_trg, ref_trg, odim, 0, 1));
+        CHECK(rel_l2(pot_src, ref_src, odim, 0, 1) < eps);
+        CHECK(rel_l2(pot_trg, ref_trg, odim, 0, 1) < eps);
+        CHECK(rel_l2(pot_src, ref_src, odim, 1, n_dim) < eps);
+        CHECK(rel_l2(pot_trg, ref_trg, odim, 1, n_dim) < eps);
+    }
+    pdmk_tree_destroy(tree);
+}
+
 #ifdef DMK_HAVE_MPI
 /// The same problem solved twice: once whole on this rank, once distributed over `comm`. The tree
 /// is refined from the union of the ranks' points, so both solves approximate the same field with
@@ -579,6 +666,11 @@ TEST_CASE_GENERIC("[GPU] 3d device memory", 1) {
     SUBCASE("float") { check_device_memory<float>(1e-3); }
 }
 
+TEST_CASE_GENERIC("[GPU] 3d update_points", 1) {
+    SUBCASE("double") { check_update_points<double>(1e-6, DMK_TEST_COMM_SELF, 0, 1); }
+    SUBCASE("float") { check_update_points<float>(1e-3, DMK_TEST_COMM_SELF, 0, 1); }
+}
+
 TEST_CASE_GENERIC("[GPU] direct scalar kernels vs CPU direct", 1) {
     for (int n_dim : {2, 3}) {
         for (auto kernel : {DMK_LAPLACE, DMK_SQRT_LAPLACE, DMK_LAPLACE_DIPOLE}) {
@@ -638,6 +730,10 @@ MPI_TEST_CASE("[GPU] 3d parity across ranks", 2) {
     SUBCASE("yukawa pot double") {
         check_rank_parity<double>(DMK_YUKAWA, DMK_POTENTIAL, 1e-6, 1e-9, 10.0, test_comm, test_rank, n_ranks);
     }
+}
+
+MPI_TEST_CASE("[GPU] 3d update_points across ranks", 2) {
+    check_update_points<double>(1e-6, test_comm, test_rank, test_nb_procs);
 }
 #endif // DMK_HAVE_MPI
 

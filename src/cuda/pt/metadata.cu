@@ -4,8 +4,7 @@
 // Two passes, each a handful of launches: box_status turns the per-box particle counts into
 // subtree sums, leafness, the two expansion flags and the particle offsets; compute_device_metadata
 // evaluates every remaining per-box predicate in one kernel, scans them together, and fills every
-// work list in one more. The host reads back one scalar (the depth) between the two, and one block
-// (the join) at the end.
+// work list in one more. The host reads back one block (the join) at the end.
 
 #include <algorithm>
 #include <cstddef>
@@ -23,6 +22,7 @@
 #include <thrust/scan.h>
 #include <thrust/sort.h>
 #include <thrust/system/cuda/execution_policy.h>
+#include <thrust/transform_reduce.h>
 
 namespace dmk::cuda::pt {
 namespace {
@@ -82,13 +82,10 @@ struct Counts3Add {
 /// used to copy on the host.
 __global__ void k_pack_counts(const sctl::Long *__restrict__ halo, const sctl::Long *__restrict__ trg,
                               const Attr *__restrict__ attr, long n_boxes, long owned_begin, long owned_end,
-                              Counts3 *__restrict__ out, unsigned char *__restrict__ leaf,
-                              unsigned long long *__restrict__ depth_max) {
+                              Counts3 *__restrict__ out, unsigned char *__restrict__ leaf) {
     const long i = blockIdx.x * (long)blockDim.x + threadIdx.x;
     if (i > n_boxes)
         return;
-    if (!i)
-        *depth_max = 0;
     if (i == n_boxes) {
         out[i] = {0, 0, 0};
         return;
@@ -98,21 +95,17 @@ __global__ void k_pack_counts(const sctl::Long *__restrict__ halo, const sctl::L
     out[i] = {h, (i >= owned_begin && i < owned_end) ? h : 0, trg ? trg[i] : 0};
 }
 
-/// Subtree sums from the scanned counts, the depth, and the plane-wave flag. The run ends at the
-/// next sibling of the box or of its nearest ancestor that is not a last child, which is what the
-/// host walk finds level by level. A box carries a plane-wave expansion unless it and all its
+/// Subtree sums from the scanned counts, and the plane-wave flag. The run ends at the next sibling
+/// of the box or of its nearest ancestor that is not a last child, which is what the host walk
+/// finds level by level. A box carries a plane-wave expansion unless it and all its
 /// neighbours are leaves; the root always does.
 template <int DIM>
 __global__ void k_subtree_flags(const sctl::Morton<DIM> *__restrict__ mid, const sctl::Long *__restrict__ parent,
                                 const sctl::Long *__restrict__ child, const sctl::Long *__restrict__ nbr,
-                                const Counts3 *__restrict__ off, const unsigned char *__restrict__ leaf,
-                                long n_boxes, int *__restrict__ src_halo, int *__restrict__ src_own,
-                                int *__restrict__ trg_own, unsigned char *__restrict__ ifpwexp,
-                                unsigned long long *__restrict__ depth_max) {
+                                const Counts3 *__restrict__ off, const unsigned char *__restrict__ leaf, long n_boxes,
+                                int *__restrict__ src_halo, int *__restrict__ src_own, int *__restrict__ trg_own,
+                                unsigned char *__restrict__ ifpwexp) {
     const long i = blockIdx.x * (long)blockDim.x + threadIdx.x;
-    const unsigned depth = __reduce_max_sync(FULL, i < n_boxes ? (unsigned)mid[i].Depth() : 0u);
-    if (!(threadIdx.x & 31))
-        atomicMax(depth_max, (unsigned long long)depth);
     if (i >= n_boxes)
         return;
     constexpr int NC = n_child_slots<DIM>();
@@ -947,17 +940,16 @@ void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out) {
         return;
     const long grid = (n_boxes + BLOCK - 1) / BLOCK;
 
-    auto *const d_depth = static_cast<unsigned long long *>(dmk::cuda_helpers::pool_alloc(sizeof(long long), 0));
     auto *const d_cnt = reinterpret_cast<Counts3 *>(out.d_count_scan);
     PoolAlloc alloc;
     k_pack_counts<<<(n_boxes + 1 + BLOCK - 1) / BLOCK, BLOCK>>>(in.d_src_cnt_with_halo, in.d_trg_cnt_owned, in.d_attr,
                                                                 n_boxes, in.owned_begin, in.owned_end, d_cnt,
-                                                                out.d_is_global_leaf, d_depth);
+                                                                out.d_is_global_leaf);
     thrust::exclusive_scan(policy(alloc), d_cnt, d_cnt + n_boxes + 1, d_cnt, Counts3{0, 0, 0}, Counts3Add());
     const auto subtree_flags = [&] {
         k_subtree_flags<DIM><<<grid, BLOCK>>>(in.d_mid, in.d_parent, in.d_child, in.d_nbr, d_cnt, out.d_is_global_leaf,
                                               n_boxes, out.d_src_counts_with_halo, out.d_src_counts_owned,
-                                              out.d_trg_counts_owned, out.d_ifpwexp, d_depth);
+                                              out.d_trg_counts_owned, out.d_ifpwexp);
     };
     subtree_flags();
     if (in.globalize) { // the counts stand; the plane-wave flags follow the leafness over all ranks
@@ -968,9 +960,17 @@ void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out) {
                                                out.d_trg_counts_owned, d_cnt, n_boxes, in.charge_dof, in.n_tables_up,
                                                in.dof_src, in.dof_trg, out.d_iftensprodeval, out.d_offsets,
                                                out.d_zero, out.n_zero);
-    DMK_CHECK_CUDA(cudaMemcpyAsync(out.h_max_depth, d_depth, sizeof(long), cudaMemcpyDeviceToHost, 0));
-    DMK_CHECK_CUDA(cudaEventRecord(out.ready, 0));
-    dmk::cuda_helpers::pool_free(d_depth);
+}
+
+template <int DIM>
+struct NodeDepth {
+    __host__ __device__ int operator()(const sctl::Morton<DIM> &m) const { return m.Depth(); }
+};
+
+template <int DIM>
+int max_depth(const sctl::Morton<DIM> *d_mid, long n_boxes) {
+    PoolAlloc alloc;
+    return thrust::transform_reduce(policy(alloc), d_mid, d_mid + n_boxes, NodeDepth<DIM>{}, 0, thrust::maximum<int>());
 }
 
 template <typename Real, int DIM>
@@ -1090,6 +1090,8 @@ DMK_INSTANTIATE_METADATA(double, 3)
 
 template void box_status<2>(const BoxStatusInputs<2> &, BoxStatusOutputs &);
 template void box_status<3>(const BoxStatusInputs<3> &, BoxStatusOutputs &);
+template int max_depth<2>(const sctl::Morton<2> *, long);
+template int max_depth<3>(const sctl::Morton<3> *, long);
 
 void node_status_counts(long n_boxes, sctl::Long *d_cnt) {
     PoolAlloc alloc;

@@ -132,6 +132,23 @@ void validate_eps(double eps) {
 
 /// Validate C API inputs before any object is constructed. Throws api_error
 /// (DMK_ERR_INVALID_ARGUMENT) so the boundary guard converts to a clean code.
+/// The point arrays, as create and update_points take them.
+template <typename Real>
+void validate_points(const pdmk_params &params, int n_src, const Real *r_src, const Real *charge, const Real *normal,
+                     int n_trg, const Real *r_trg) {
+    auto fail = [](std::string msg) { throw api_error(DMK_ERR_INVALID_ARGUMENT, std::move(msg)); };
+    if (n_src < 0 || n_trg < 0)
+        fail("n_src and n_trg must be non-negative");
+    if (n_src > 0 && (r_src == nullptr || charge == nullptr))
+        fail("r_src and charge must be non-null when n_src > 0");
+    if (n_trg > 0 && r_trg == nullptr)
+        fail("r_trg must be non-null when n_trg > 0");
+    // Stresslet reads a per-source normal in build_tree; a null pointer there is
+    // an uncatchable segfault rather than an exception.
+    if (params.kernel == DMK_STRESSLET && n_src > 0 && normal == nullptr)
+        fail("Stresslet requires a non-null normal array");
+}
+
 template <typename Real>
 void validate_create_args(dmk_communicator comm, const pdmk_params &params, int n_src, const Real *r_src,
                           const Real *charge, const Real *normal, int n_trg, const Real *r_trg) {
@@ -142,8 +159,6 @@ void validate_create_args(dmk_communicator comm, const pdmk_params &params, int 
     validate_eps<Real>(params.eps);
     if (params.n_per_leaf <= 0)
         fail("n_per_leaf must be positive, got " + std::to_string(params.n_per_leaf));
-    if (n_src < 0 || n_trg < 0)
-        fail("n_src and n_trg must be non-negative");
     if (params.kernel < DMK_YUKAWA || params.kernel > DMK_LAPLACE_DIPOLE)
         fail("Invalid kernel: " + std::to_string(int(params.kernel)));
     if (params.kernel == DMK_YUKAWA && params.fparam <= 0.0)
@@ -199,14 +214,7 @@ void validate_create_args(dmk_communicator comm, const pdmk_params &params, int 
         fail(e.what());
     }
 
-    if (n_src > 0 && (r_src == nullptr || charge == nullptr))
-        fail("r_src and charge must be non-null when n_src > 0");
-    if (n_trg > 0 && r_trg == nullptr)
-        fail("r_trg must be non-null when n_trg > 0");
-    // Stresslet reads a per-source normal in build_tree; a null pointer there is
-    // an uncatchable segfault rather than an exception.
-    if (params.kernel == DMK_STRESSLET && n_src > 0 && normal == nullptr)
-        fail("Stresslet requires a non-null normal array");
+    validate_points(params, n_src, r_src, charge, normal, n_trg, r_trg);
 }
 
 /// The tree path has no null-output skip: desort_potentials copies into the caller's arrays
@@ -1860,6 +1868,47 @@ inline void pdmk_tree_update_charges(pdmk_tree tree, const Real *charge, const R
         static_cast<pdmk_tree_impl *>(tree)->tree);
 }
 
+template <typename Real>
+inline void pdmk_tree_update_points(pdmk_tree tree, int n_src, const Real *r_src, const Real *charge,
+                                    const Real *normal, int n_trg, const Real *r_trg) {
+    auto *impl = static_cast<pdmk_tree_impl *>(tree);
+    const auto &params = impl->params;
+    validate_points(params, n_src, r_src, charge, normal, n_trg, r_trg);
+    const int charge_dim =
+        params.kernel == DMK_STRESSLET ? params.n_dim : get_kernel_input_dim(params.n_dim, params.kernel);
+    sctl::Vector<Real> r_src_vec(n_src * params.n_dim, const_cast<Real *>(r_src), false);
+    sctl::Vector<Real> r_trg_vec(n_trg * params.n_dim, const_cast<Real *>(r_trg), false);
+    sctl::Vector<Real> charge_vec(n_src * charge_dim, const_cast<Real *>(charge), false);
+    sctl::Vector<Real> normal_vec(n_src * params.n_dim, const_cast<Real *>(normal), false);
+    std::visit(
+        [&](auto &t) {
+            using TreeType = std::decay_t<decltype(t)>;
+            constexpr bool is_cpu = std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 2>>> ||
+                                    std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 3>>>;
+#ifdef DMK_GPU_OFFLOAD
+            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 2>>> ||
+                                    std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 3>>>;
+#else
+            constexpr bool is_gpu = false;
+#endif
+            if constexpr (is_cpu || is_gpu) {
+                const ScopedSingleThread thread_scope(is_gpu);
+                const sctl::Comm comm = t->GetComm(); // outlives a rebuilt tree
+                sctl::Profile::Scoped prof("pdmk_tree_update_points", &comm);
+                if constexpr (is_gpu)
+                    t->update_points(r_src_vec, charge_vec, normal_vec, r_trg_vec);
+                else // the CPU tree keeps no topology across calls, so it is rebuilt
+                    t = std::make_unique<typename TreeType::element_type>(comm, params, r_src_vec, charge_vec,
+                                                                          normal_vec, r_trg_vec);
+            } else {
+                throw api_error(DMK_ERR_INVALID_ARGUMENT, "tree precision does not match update_points precision");
+            }
+        },
+        impl->tree);
+    impl->n_src = n_src;
+    impl->n_trg = n_trg;
+}
+
 // Writes pot_src interleaved [pot, dx, dy, dz] per particle, matching pdmk_tree_eval, when the
 // plan's eval_type requests gradients; else just pot. Vector-field kernels (Stokeslet/Stresslet)
 // write the velocity interleaved [vx, vy, vz] per particle.
@@ -2097,6 +2146,24 @@ dmk_error pdmk_tree_update_chargesf(pdmk_tree tree, const float *charge, const f
         if (!charge && static_cast<pdmk_tree_impl *>(tree)->n_src > 0)
             throw dmk::api_error(DMK_ERR_INVALID_ARGUMENT, "null charge pointer");
         dmk::pdmk_tree_update_charges(tree, charge, normal);
+    });
+}
+
+dmk_error pdmk_tree_update_points(pdmk_tree tree, int n_src, const double *r_src, const double *charge,
+                                  const double *normal, int n_trg, const double *r_trg) {
+    return dmk::dmk_guard([&] {
+        if (!tree)
+            throw dmk::api_error(DMK_ERR_INVALID_ARGUMENT, "null tree handle");
+        dmk::pdmk_tree_update_points(tree, n_src, r_src, charge, normal, n_trg, r_trg);
+    });
+}
+
+dmk_error pdmk_tree_update_pointsf(pdmk_tree tree, int n_src, const float *r_src, const float *charge,
+                                   const float *normal, int n_trg, const float *r_trg) {
+    return dmk::dmk_guard([&] {
+        if (!tree)
+            throw dmk::api_error(DMK_ERR_INVALID_ARGUMENT, "null tree handle");
+        dmk::pdmk_tree_update_points(tree, n_src, r_src, charge, normal, n_trg, r_trg);
     });
 }
 

@@ -70,8 +70,7 @@ struct BoxStatusInputs {
     int dof_trg = 0;
 };
 
-/// Device arrays are caller-owned and outlive the call. Enqueues only: `ready` is recorded once
-/// the depth has landed in `h_max_depth`, and everything else is stream-ordered behind it.
+/// Device arrays are caller-owned and outlive the call. Enqueues only.
 struct BoxStatusOutputs {
     unsigned char *d_is_global_leaf = nullptr;
     int *d_src_counts_with_halo = nullptr;
@@ -82,9 +81,7 @@ struct BoxStatusOutputs {
     unsigned char *d_iftensprodeval = nullptr;
     long *d_count_scan = nullptr; ///< [3*(n_boxes+1)] exclusive scans of the three per-box counts
     long *d_offsets = nullptr;    ///< [n_offset_kinds*n_boxes]
-    long *h_max_depth = nullptr;  ///< page-locked; deepest live level, read once `ready` fires
-    cudaEvent_t ready = nullptr;
-    int *d_zero = nullptr; ///< [n_zero] cleared by the pass, for the counters the next pass accumulates into
+    int *d_zero = nullptr;        ///< [n_zero] cleared by the pass, for the counters the next pass accumulates into
     int n_zero = 0;
 };
 
@@ -92,6 +89,10 @@ struct BoxStatusOutputs {
 /// plus a run-end lookup rather than the host's sweep from the deepest level up.
 template <int DIM>
 void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out);
+
+/// The level of the deepest node. Returns to the host, so it waits on the legacy stream.
+template <int DIM>
+int max_depth(const sctl::Morton<DIM> *d_mid, long n_boxes);
 
 /// For `globalize`: one pair per box, the counts the tree registers the pairs below with.
 void node_status_counts(long n_boxes, sctl::Long *d_cnt);

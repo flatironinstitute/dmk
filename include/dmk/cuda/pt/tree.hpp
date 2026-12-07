@@ -37,9 +37,17 @@ class Tree {
     void eval();
     void desort_potentials(Real *pot_src, Real *pot_trg);
     void update_charges(const Real *charge, const Real *normal);
+    /// New points and their charges, binned into the leaves the constructor refined. The topology
+    /// is kept, so a leaf may hold more or fewer than n_per_leaf; every point must still lie in the
+    /// unit box.
+    void update_points(const sctl::Vector<Real> &r_src, const sctl::Vector<Real> &charge,
+                       const sctl::Vector<Real> &normal, const sctl::Vector<Real> &r_trg);
     const sctl::Comm &GetComm() const { return tree_->comm(); }
 
   private:
+    /// Everything that follows the points: the particle sets, the per-box metadata from their
+    /// counts, and the eval state. `src` is on the device; the charges are already staged.
+    void place(const Real *src, const sctl::Vector<Real> &r_trg);
     /// Starts the caller's charges (and normals) across on their own stream; scatter_charges waits
     /// on them. From a page-locked buffer this is a DMA the tree build hides; a pageable buffer still
     /// costs the driver's staging copy on the host, so callers refilling one buffer should register it.
@@ -51,8 +59,8 @@ class Tree {
     std::unique_ptr<device_tree::PtTree<Real, DIM>> dev_tree_;
     std::unique_ptr<DeviceMetadata<Real, DIM>> md_; ///< declared before state_, which adopts its buffers
     std::unique_ptr<State<Real, DIM>> state_;
-    sctl::Long n_src_local_ = 0; ///< sources this rank supplied, the order update_charges is given
-    sctl::Long n_trg_local_ = 0; ///< targets this rank supplied
+    sctl::Long n_src_local_ = 0; ///< sources this rank last supplied, the order update_charges is given
+    sctl::Long n_trg_local_ = 0; ///< targets this rank last supplied
     int charge_dof_ = 0;
     bool stresslet_ = false;
     device_tree::MemSpace space_ = device_tree::MemSpace::Host;  ///< where the caller's arrays live

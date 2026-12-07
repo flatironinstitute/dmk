@@ -178,6 +178,17 @@ void share_tuning_cache(const sctl::Comm &comm) {
     held = {path, size, writer};
 }
 
+/// The caller's coordinates on the device: used in place from device memory, else uploaded into `staged`.
+template <typename Real>
+const Real *device_coords(const sctl::Vector<Real> &r, device_tree::MemSpace space,
+                          cuda_helpers::DeviceBuffer<Real> &staged) {
+    const Real *p = r.Dim() ? &r[0] : nullptr;
+    if (space == device_tree::MemSpace::Device)
+        return p;
+    staged.upload(p, r.Dim());
+    return staged.data();
+}
+
 } // namespace
 
 void bind_gpu_device(int device_id) {
@@ -226,7 +237,7 @@ struct DeviceMetadata {
     Arena<signed char> shifts;
     Arena<Real> reals;
     cuda_helpers::DeviceBuffer<ShiftPwHalo> shift_halo;
-    /// max_depth | proxy totals | join block
+    /// proxy totals | join block
     std::pair<char *, std::size_t> pinned{nullptr, 0};
     BoxStatusOutputs bo;
     DeviceMetadataInputs<Real, DIM> in;
@@ -234,8 +245,6 @@ struct DeviceMetadata {
     ~DeviceMetadata() {
         if (pinned.first)
             cuda_helpers::pinned_free(pinned.first, pinned.second);
-        if (bo.ready)
-            cudaEventDestroy(bo.ready);
     }
 
     void allocate(long nb, int stride, bool periodic) {
@@ -304,14 +313,12 @@ struct DeviceMetadata {
         out.d_chunk_table = scratch_ints.take(n_chunks(nb) * kMaxLevels * 2);
         out.d_level_scratch = scratch_ints.take(level_scratch_size(nl));
 
-        pinned = cuda_helpers::pinned_alloc((1 + 2 + join_size(nl)) * sizeof(long));
+        pinned = cuda_helpers::pinned_alloc((2 + join_size(nl)) * sizeof(long));
         long *const h = reinterpret_cast<long *>(pinned.first);
-        bo.h_max_depth = h;
-        out.h_proxy_totals = h + 1;
-        out.h_join = h + 3;
+        out.h_proxy_totals = h;
+        out.h_join = h + 2;
         bo.d_zero = out.d_level_scratch;
         bo.n_zero = level_scratch_size(nl);
-        DMK_CHECK_CUDA(cudaEventCreateWithFlags(&bo.ready, cudaEventDisableTiming));
 
         out.d_is_global_leaf = bo.d_is_global_leaf;
         out.d_ifpwexp = bo.d_ifpwexp;
@@ -338,32 +345,63 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
     share_tuning_cache(comm);
     n_src_local_ = r_src.Dim() / DIM;
     n_trg_local_ = r_trg.Dim() / DIM;
-    const sctl::Long n_trg = n_trg_local_;
     charge_dof_ = get_kernel_input_dim(DIM, params.kernel);
     stresslet_ = params.kernel == DMK_STRESSLET;
     space_ = params.memory_space == DMK_MEMORY_DEVICE ? device_tree::MemSpace::Device : device_tree::MemSpace::Host;
     stage_charges(charge.Dim() ? &charge[0] : nullptr, normal.Dim() ? &normal[0] : nullptr);
 
-    { // build the device tree
-        sctl::Profile::Scoped profile("build_device_tree", &comm);
-        nvtxRangePush("build_device_tree");
-        using MemSpace = device_tree::MemSpace;
+    // host precompute only
+    nvtxRangePush("cpu_tree_init");
+    tree_ = std::make_unique<DMKPtTree<Real, DIM>>(comm, params, r_src, charge, normal, r_trg);
+    nvtxRangePop();
+    dev_tree_ = std::make_unique<device_tree::PtTree<Real, DIM>>(comm);
+
+    // a host array is uploaded once to serve both the refinement and the source set
+    cuda_helpers::DeviceBuffer<Real> staged;
+    const Real *src = device_coords(r_src, space_, staged);
+    { // the topology, which update_points keeps
+        NvtxPass gprof("refine", stream);
+        sctl::Profile::Scoped profile("refine", &comm);
         constexpr bool balance21 = true;
         constexpr int halo = 0;
         const auto periodicity = params.use_periodic ? sctl::Periodicity::XYZ : sctl::Periodicity::NONE;
-        const sctl::Long n_src = n_src_local_;
+        dev_tree_->UpdateRefinement(src, n_src_local_, device_tree::MemSpace::Device, params.n_per_leaf, balance21,
+                                    periodicity, halo);
+        // The AoS node arrays are kept for debugging (the tree dump); everything else reads the
+        // device tree directly.
+        if ((params.debug_flags & DMK_DEBUG_DUMP_TREE) || util::env_is_set("DMK_DEBUG_DUMP_TREE"))
+            copyTreeToHost<Real, DIM>(*dev_tree_, *tree_);
+        // the host's per-level tables follow the depth, which is the topology's alone
+        const auto mid = dev_tree_->NodeMID();
+        tree_->metadata_for_gpu(mid.size() ? max_depth<DIM>(mid.data(), mid.size()) + 1 : 1);
+    }
+    place(src, r_trg);
+    cuda_helpers::check_device_errors("tree create");
+}
 
-        dev_tree_ = std::make_unique<device_tree::PtTree<Real, DIM>>(comm);
-        { // a host array is uploaded once to serve both the refinement and the source set
-            cuda_helpers::DeviceBuffer<Real> d_src;
-            const Real *src = n_src ? &r_src[0] : nullptr;
-            if (space_ == MemSpace::Host) {
-                d_src.upload(src, r_src.Dim());
-                src = d_src.data();
-            }
-            dev_tree_->UpdateRefinement(src, n_src, MemSpace::Device, params.n_per_leaf, balance21, periodicity, halo);
-            dev_tree_->AddParticles("pdmk_src", src, n_src, MemSpace::Device);
-        }
+template <typename Real, int DIM>
+void Tree<Real, DIM>::update_points(const sctl::Vector<Real> &r_src, const sctl::Vector<Real> &charge,
+                                    const sctl::Vector<Real> &normal, const sctl::Vector<Real> &r_trg) {
+    NvtxPass prof("update_points", 0);
+    n_src_local_ = r_src.Dim() / DIM;
+    n_trg_local_ = r_trg.Dim() / DIM;
+    stage_charges(charge.Dim() ? &charge[0] : nullptr, normal.Dim() ? &normal[0] : nullptr);
+    cuda_helpers::DeviceBuffer<Real> staged;
+    place(device_coords(r_src, space_, staged), r_trg);
+    cuda_helpers::check_device_errors("tree update_points");
+}
+
+template <typename Real, int DIM>
+void Tree<Real, DIM>::place(const Real *src, const sctl::Vector<Real> &r_trg) {
+    using MemSpace = device_tree::MemSpace;
+    const cudaStream_t stream = 0;
+    const auto &comm = GetComm();
+    const auto &params = tree_->params;
+    const sctl::Long n_trg = n_trg_local_;
+    { // each particle into the leaf holding it
+        NvtxPass gprof("add_particles", stream);
+        sctl::Profile::Scoped profile("add_particles", &comm);
+        dev_tree_->AddParticles("pdmk_src", src, n_src_local_, MemSpace::Device);
         if (n_trg)
             dev_tree_->AddParticles("pdmk_trg", &r_trg[0], n_trg, space_);
 
@@ -376,20 +414,6 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
                                            get_kernel_output_dim(DIM, params.kernel, params.eval_trg));
         }
         dev_tree_->Broadcast("pdmk_src");
-        nvtxRangePop();
-    }
-
-    // host precompute only, over the device tree's per-node counts
-    nvtxRangePush("cpu_tree_init");
-    tree_ = std::make_unique<DMKPtTree<Real, DIM>>(comm, params, r_src, charge, normal, r_trg);
-    nvtxRangePop();
-    {
-        NvtxPass gprof("copy_tree_to_host", stream);
-        sctl::Profile::Scoped profile("copy_tree_to_host", &comm);
-        // The AoS node arrays are kept for debugging (the tree dump); everything else on this path
-        // reads the device tree directly.
-        if ((params.debug_flags & DMK_DEBUG_DUMP_TREE) || util::env_is_set("DMK_DEBUG_DUMP_TREE"))
-            copyTreeToHost<Real, DIM>(*dev_tree_, *tree_);
     }
     sctl::Long node_begin = 0;
     sctl::Long node_end = 0;
@@ -398,13 +422,14 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         sctl::Profile::Scoped profile("adopt_nodes", &comm);
         dev_tree_->OwnedRange(node_begin, node_end);
         tree_->adopt_device_tree(dev_tree_->NodeMID().size(), node_begin, node_end);
-        const auto src = dev_tree_->Counts("pdmk_src");
-        tree_->n_src_before_owned = src.before_owned;
-        tree_->n_src_owned = src.owned;
+        const auto counts = dev_tree_->Counts("pdmk_src");
+        tree_->n_src_before_owned = counts.before_owned;
+        tree_->n_src_owned = counts.owned;
         tree_->n_trg_owned = n_trg ? dev_tree_->Counts("pdmk_trg").owned : 0;
     }
     const sctl::Long nb = tree_->n_boxes();
     const int stride = DMKPtTree<Real, DIM>::list1_stride();
+    state_.reset(); // it views the metadata being replaced
     md_ = std::make_unique<DeviceMetadata<Real, DIM>>();
     { // subtree counts, both expansion flags and the particle offsets, enqueued only
         NvtxPass gprof("box_status", stream);
@@ -456,17 +481,6 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         sctl::Profile::Scoped profile("scatter_charges", &comm);
         scatter_charges();
     }
-    { // the depth is the one thing the host needs from the device before it can size its tables
-        NvtxPass gprof("metadata_for_gpu", stream);
-        sctl::Profile::Scoped profile("metadata_for_gpu", &comm);
-        int max_depth = 1;
-        if (nb) {
-            DMK_CHECK_CUDA(cudaEventSynchronize(md_->bo.ready));
-            max_depth = (int)*md_->bo.h_max_depth + 1;
-        }
-        tree_->metadata_for_gpu(max_depth);
-    }
-
     { // per-box geometry, interaction lists and work lists, on the device
         NvtxPass gprof("device_metadata", stream);
         sctl::Profile::Scoped profile("device_metadata", &comm);
@@ -541,8 +555,6 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         NvtxPass gprof("bind_charges", stream);
         bind_charges();
     }
-    cuda_helpers::check_device_errors("tree create");
-    nvtxRangePop();
 }
 
 template <typename Real, int DIM>
