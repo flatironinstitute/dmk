@@ -12,8 +12,6 @@
 #include "sctl/common.hpp" // for Long, Integer, Periodicity
 #include "sctl/morton.hpp" // for Morton
 #include "sctl/morton.txx"
-#include "sctl/vector.hpp" // for Vector
-#include "sctl/vector.txx"
 
 namespace dmk::cuda::device_tree {
 
@@ -22,7 +20,6 @@ using sctl::Integer;
 using sctl::Long;
 using sctl::Morton;
 using sctl::Periodicity;
-using sctl::Vector;
 
 /** Which memory a caller's buffer lives in. */
 enum class MemSpace { Host, Device };
@@ -72,11 +69,20 @@ class PtTree {
 
     void DeleteParticleData(const std::string &data_name);
 
-    /** `cnt[i] * dof` unwritten values for node i. */
-    void AddData(const std::string &name, Long dof, const Vector<Long> &cnt);
+    /** `cnt[i] * dof` unwritten values for node i; `cnt` is over device memory. */
+    void AddData(const std::string &name, Long dof, std::span<const Long> cnt);
 
-    /** View of a data set's storage, with the per-node item counts. */
-    std::span<Real> Data(const std::string &name, Vector<Long> &cnt);
+    /** View of a data set's storage. */
+    std::span<Real> Data(const std::string &name);
+
+    /** View of a data set's storage, with the per-node item counts; both stay valid as long as the storage. */
+    std::span<Real> Data(const std::string &name, std::span<const Long> &cnt);
+
+    /** A data set's items, summed over the nodes ahead of the owned ones, over the owned ones, and over all. */
+    struct ItemCounts {
+        Long before_owned, owned, total;
+    };
+    ItemCounts Counts(const std::string &name) const;
 
     void Broadcast(const std::string &name);
 

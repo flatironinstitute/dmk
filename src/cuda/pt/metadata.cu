@@ -17,7 +17,9 @@
 #include "dmk/cuda/helpers.hpp" // DMK_CHECK_CUDA, pool_alloc/pool_free
 
 #include <thrust/execution_policy.h>
+#include <thrust/fill.h>
 #include <thrust/functional.h>
+#include <thrust/replace.h>
 #include <thrust/scan.h>
 #include <thrust/sort.h>
 #include <thrust/system/cuda/execution_policy.h>
@@ -944,23 +946,12 @@ void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out) {
     if (!n_boxes)
         return;
     const long grid = (n_boxes + BLOCK - 1) / BLOCK;
-    const std::size_t nb = (std::size_t)n_boxes;
 
-    // Staging either direction through page-locked memory measured as a wash: it trades the
-    // per-call cost for a host copy of the same bytes, and at one thread that copy is not free.
-    const std::size_t b_up = 2 * nb * sizeof(sctl::Long);
-    auto *const d_halo_in = static_cast<sctl::Long *>(dmk::cuda_helpers::pool_alloc(b_up, 0));
-    auto *const d_trg_in = d_halo_in + nb;
     auto *const d_depth = static_cast<unsigned long long *>(dmk::cuda_helpers::pool_alloc(sizeof(long long), 0));
-    DMK_CHECK_CUDA(
-        cudaMemcpyAsync(d_halo_in, in.h_src_cnt_with_halo, nb * sizeof(sctl::Long), cudaMemcpyHostToDevice, 0));
-    if (in.h_trg_cnt_owned)
-        DMK_CHECK_CUDA(
-            cudaMemcpyAsync(d_trg_in, in.h_trg_cnt_owned, nb * sizeof(sctl::Long), cudaMemcpyHostToDevice, 0));
     auto *const d_cnt = reinterpret_cast<Counts3 *>(out.d_count_scan);
     PoolAlloc alloc;
-    k_pack_counts<<<(n_boxes + 1 + BLOCK - 1) / BLOCK, BLOCK>>>(d_halo_in, in.h_trg_cnt_owned ? d_trg_in : nullptr,
-                                                                in.d_attr, n_boxes, in.owned_begin, in.owned_end, d_cnt,
+    k_pack_counts<<<(n_boxes + 1 + BLOCK - 1) / BLOCK, BLOCK>>>(in.d_src_cnt_with_halo, in.d_trg_cnt_owned, in.d_attr,
+                                                                n_boxes, in.owned_begin, in.owned_end, d_cnt,
                                                                 out.d_is_global_leaf, d_depth);
     thrust::exclusive_scan(policy(alloc), d_cnt, d_cnt + n_boxes + 1, d_cnt, Counts3{0, 0, 0}, Counts3Add());
     const auto subtree_flags = [&] {
@@ -980,7 +971,6 @@ void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out) {
     DMK_CHECK_CUDA(cudaMemcpyAsync(out.h_max_depth, d_depth, sizeof(long), cudaMemcpyDeviceToHost, 0));
     DMK_CHECK_CUDA(cudaEventRecord(out.ready, 0));
     dmk::cuda_helpers::pool_free(d_depth);
-    dmk::cuda_helpers::pool_free(d_halo_in);
 }
 
 template <typename Real, int DIM>
@@ -1001,10 +991,6 @@ void compute_device_metadata(const DeviceMetadataInputs<Real, DIM> &in, DeviceMe
         in.d_src_cnt_global, n_boxes, nl, in.n_coeffs_up, in.n_coeffs_down, in.skip_root_form, out.d_centers,
         out.d_box_levels, scan, out.d_proxy_counts_up, out.d_sorted, out.d_sort_keys, out.d_is_c2p_center,
         out.d_is_tp_up_par, out.d_level_scratch, out.d_chunk_table, out.d_join);
-    // Issued here and read only at AddData, well before the join; the destination is page-locked
-    // so this does not drain the stream on the way out.
-    DMK_CHECK_CUDA(cudaMemcpyAsync(out.h_proxy_counts_up, out.d_proxy_counts_up, n_boxes * sizeof(long),
-                                   cudaMemcpyDeviceToHost, 0));
     thrust::exclusive_scan(policy(alloc), scan, scan + n_boxes + 1, scan, ScanIn{0, 0, 0, 0, 0, 0}, ScanAdd());
     k_chunk_scan<<<kMaxLevels * 2, BLOCK>>>(out.d_chunk_table, chunks,
                                             LevelScratch(out.d_level_scratch, nl).pw_tot);
@@ -1012,7 +998,6 @@ void compute_device_metadata(const DeviceMetadataInputs<Real, DIM> &in, DeviceMe
                                     out.d_join, out.d_proxy_totals);
     DMK_CHECK_CUDA(
         cudaMemcpyAsync(out.h_proxy_totals, out.d_proxy_totals, 2 * sizeof(long), cudaMemcpyDeviceToHost, 0));
-    DMK_CHECK_CUDA(cudaEventRecord(out.proxy_ready, 0));
 
     k_box_fill<DIM><<<grid, BLOCK>>>(
         in.d_child, in.d_ifpwexp, in.d_iftensprodeval, in.d_src_cnt_owned, in.d_trg_cnt_owned, in.d_src_cnt_global,
@@ -1051,12 +1036,6 @@ void compute_device_metadata(const DeviceMetadataInputs<Real, DIM> &in, DeviceMe
                                                                     n_boxes, out.d_group_heads, out.d_group_begin,
                                                                     T.group_base);
     }
-}
-
-template <typename Real>
-void finish_proxy_metadata(const DeviceMetadataOutputs<Real> &out) {
-    if (out.proxy_ready && out.n_boxes)
-        DMK_CHECK_CUDA(cudaEventSynchronize(out.proxy_ready));
 }
 
 template <typename Real>
@@ -1100,9 +1079,7 @@ void fill_shift_halos(const DeviceMetadataInputs<Real, DIM> &in, const DeviceMet
     template void fill_shift_halos<Real, DIM>(const DeviceMetadataInputs<Real, DIM> &,                                 \
                                               const DeviceMetadataOutputs<Real> &, ShiftPwHalo *);
 
-#define DMK_INSTANTIATE_FINISH(Real)                                                                                   \
-    template void finish_device_metadata<Real>(DeviceMetadataOutputs<Real> &, int);                                    \
-    template void finish_proxy_metadata<Real>(const DeviceMetadataOutputs<Real> &);
+#define DMK_INSTANTIATE_FINISH(Real) template void finish_device_metadata<Real>(DeviceMetadataOutputs<Real> &, int);
 DMK_INSTANTIATE_FINISH(float)
 DMK_INSTANTIATE_FINISH(double)
 
@@ -1114,6 +1091,11 @@ DMK_INSTANTIATE_METADATA(double, 3)
 template void box_status<2>(const BoxStatusInputs<2> &, BoxStatusOutputs &);
 template void box_status<3>(const BoxStatusInputs<3> &, BoxStatusOutputs &);
 
+void node_status_counts(long n_boxes, sctl::Long *d_cnt) {
+    PoolAlloc alloc;
+    thrust::fill(policy(alloc), d_cnt, d_cnt + n_boxes, sctl::Long(1));
+}
+
 template <typename Real, int DIM>
 void node_status_local(const BoxStatusInputs<DIM> &in, const BoxStatusOutputs &out, Real *d_pairs) {
     const long n = in.n_boxes;
@@ -1121,15 +1103,21 @@ void node_status_local(const BoxStatusInputs<DIM> &in, const BoxStatusOutputs &o
 }
 
 template <typename Real>
-void node_status_global(const Real *d_pairs, const sctl::Long *h_held, long n_boxes, BoxStatusOutputs &out) {
+void node_status_global(const Real *d_pairs, const sctl::Long *d_held, long n_boxes, BoxStatusOutputs &out) {
     const std::size_t bytes = (n_boxes + 1) * sizeof(sctl::Long);
     auto *const d_pos = static_cast<sctl::Long *>(dmk::cuda_helpers::pool_alloc(bytes, 0));
-    DMK_CHECK_CUDA(cudaMemcpyAsync(d_pos, h_held, n_boxes * sizeof(sctl::Long), cudaMemcpyHostToDevice, 0));
+    DMK_CHECK_CUDA(cudaMemcpyAsync(d_pos, d_held, n_boxes * sizeof(sctl::Long), cudaMemcpyDeviceToDevice, 0));
     PoolAlloc alloc;
     thrust::exclusive_scan(policy(alloc), d_pos, d_pos + n_boxes + 1, d_pos);
     k_node_status_global<Real><<<(n_boxes + BLOCK - 1) / BLOCK, BLOCK>>>(d_pairs, d_pos, n_boxes, out.d_is_global_leaf,
                                                                          out.d_src_counts_global);
     dmk::cuda_helpers::pool_free(d_pos);
+}
+
+void proxy_offsets(const sctl::Long *d_cnt, long n_boxes, long *d_off) {
+    PoolAlloc alloc;
+    thrust::exclusive_scan(policy(alloc), d_cnt, d_cnt + n_boxes, d_off);
+    thrust::replace_if(policy(alloc), d_off, d_off + n_boxes, d_cnt, thrust::logical_not<sctl::Long>(), -1L);
 }
 
 template void node_status_local<float, 2>(const BoxStatusInputs<2> &, const BoxStatusOutputs &, float *);

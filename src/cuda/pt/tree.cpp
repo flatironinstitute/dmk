@@ -80,25 +80,10 @@ struct NvtxPass {
     cudaStream_t stream_;
 };
 
-/// Copies the device tree's node topology and per-node particle counts into the host tree.
-template <class Real, int DIM>
-void copyTreeCounts(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKPtTree<Real, DIM> &out) {
-    sctl::Vector<sctl::Long> cnt;
-    dev_tree.Data("pdmk_src", cnt);
-    out.r_src_cnt_with_halo = cnt;
-    if (has_trg) {
-        dev_tree.Data("pdmk_trg", cnt);
-        out.r_trg_cnt_owned = cnt;
-    } else {
-        out.r_trg_cnt_owned.ReInit(cnt.Dim());
-        out.r_trg_cnt_owned.SetZero();
-    }
-}
-
 /// For debugging only: the device tree's topology as the host tree's AoS node arrays, which is what
 /// the tree dump reads. Nothing on the GPU path uses them.
 template <typename Real, int DIM>
-void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKPtTree<Real, DIM> &out) {
+void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, DMKPtTree<Real, DIM> &out) {
     constexpr int n_child = 1 << DIM;
     constexpr int n_nbr = sctl::pow<DIM>(3);
 
@@ -163,8 +148,6 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, bool has_trg, DMKP
     }
     if (stage.first)
         cuda_helpers::pinned_free(stage.first, stage.second);
-
-    copyTreeCounts<Real, DIM>(dev_tree, has_trg, out);
 }
 
 // Rank 0 reads the tuning cache for the whole communicator and is its only writer
@@ -243,9 +226,8 @@ struct DeviceMetadata {
     Arena<signed char> shifts;
     Arena<Real> reals;
     cuda_helpers::DeviceBuffer<ShiftPwHalo> shift_halo;
-    /// max_depth | proxy counts | proxy totals | join block | the two per-node count arrays on their way up
+    /// max_depth | proxy totals | join block
     std::pair<char *, std::size_t> pinned{nullptr, 0};
-    long *h_counts = nullptr;
     BoxStatusOutputs bo;
     DeviceMetadataInputs<Real, DIM> in;
     DeviceMetadataOutputs<Real> out;
@@ -254,8 +236,6 @@ struct DeviceMetadata {
             cuda_helpers::pinned_free(pinned.first, pinned.second);
         if (bo.ready)
             cudaEventDestroy(bo.ready);
-        if (out.proxy_ready)
-            cudaEventDestroy(out.proxy_ready);
     }
 
     void allocate(long nb, int stride, bool periodic) {
@@ -324,17 +304,14 @@ struct DeviceMetadata {
         out.d_chunk_table = scratch_ints.take(n_chunks(nb) * kMaxLevels * 2);
         out.d_level_scratch = scratch_ints.take(level_scratch_size(nl));
 
-        pinned = cuda_helpers::pinned_alloc((1 + n + 2 + join_size(nl) + 2 * n) * sizeof(long));
+        pinned = cuda_helpers::pinned_alloc((1 + 2 + join_size(nl)) * sizeof(long));
         long *const h = reinterpret_cast<long *>(pinned.first);
         bo.h_max_depth = h;
-        out.h_proxy_counts_up = h + 1;
-        out.h_proxy_totals = h + 1 + n;
-        out.h_join = h + 3 + n;
-        h_counts = h + 3 + n + join_size(nl);
+        out.h_proxy_totals = h + 1;
+        out.h_join = h + 3;
         bo.d_zero = out.d_level_scratch;
         bo.n_zero = level_scratch_size(nl);
         DMK_CHECK_CUDA(cudaEventCreateWithFlags(&bo.ready, cudaEventDisableTiming));
-        DMK_CHECK_CUDA(cudaEventCreateWithFlags(&out.proxy_ready, cudaEventDisableTiming));
 
         out.d_is_global_leaf = bo.d_is_global_leaf;
         out.d_ifpwexp = bo.d_ifpwexp;
@@ -411,11 +388,8 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         sctl::Profile::Scoped profile("copy_tree_to_host", &comm);
         // The AoS node arrays are kept for debugging (the tree dump); everything else on this path
         // reads the device tree directly.
-        const bool want_dump = (params.debug_flags & DMK_DEBUG_DUMP_TREE) || util::env_is_set("DMK_DEBUG_DUMP_TREE");
-        if (want_dump)
-            copyTreeToHost<Real, DIM>(*dev_tree_, n_trg != 0, *tree_);
-        else
-            copyTreeCounts<Real, DIM>(*dev_tree_, n_trg != 0, *tree_);
+        if ((params.debug_flags & DMK_DEBUG_DUMP_TREE) || util::env_is_set("DMK_DEBUG_DUMP_TREE"))
+            copyTreeToHost<Real, DIM>(*dev_tree_, *tree_);
     }
     sctl::Long node_begin = 0;
     sctl::Long node_end = 0;
@@ -423,7 +397,11 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         NvtxPass gprof("adopt_nodes", stream);
         sctl::Profile::Scoped profile("adopt_nodes", &comm);
         dev_tree_->OwnedRange(node_begin, node_end);
-        tree_->adopt_device_tree(node_begin, node_end);
+        tree_->adopt_device_tree(dev_tree_->NodeMID().size(), node_begin, node_end);
+        const auto src = dev_tree_->Counts("pdmk_src");
+        tree_->n_src_before_owned = src.before_owned;
+        tree_->n_src_owned = src.owned;
+        tree_->n_trg_owned = n_trg ? dev_tree_->Counts("pdmk_trg").owned : 0;
     }
     const sctl::Long nb = tree_->n_boxes();
     const int stride = DMKPtTree<Real, DIM>::list1_stride();
@@ -446,22 +424,22 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
                 bi.globalize = [this, &comm, &bi, nb](BoxStatusOutputs &o) {
                     NvtxPass gprof("node_status", 0);
                     sctl::Profile::Scoped profile("node_status", &comm);
-                    sctl::Vector<sctl::Long> held(nb);
-                    std::fill_n(&held[0], nb, sctl::Long(1));
-                    dev_tree_->AddData("node_status", 2, held);
-                    sctl::Vector<sctl::Long> cnt;
-                    node_status_local<Real, DIM>(bi, o, dev_tree_->Data("node_status", cnt).data());
+                    cuda_helpers::DeviceBuffer<sctl::Long> held;
+                    held.resize(nb, 0);
+                    node_status_counts(nb, held.data());
+                    dev_tree_->AddData("node_status", 2, {held.data(), held.size()});
+                    node_status_local<Real, DIM>(bi, o, dev_tree_->Data("node_status").data());
                     dev_tree_->ReduceBroadcast("node_status");
+                    std::span<const sctl::Long> cnt;
                     const auto pairs = dev_tree_->Data("node_status", cnt);
-                    node_status_global<Real>(pairs.data(), &cnt[0], nb, o);
+                    node_status_global<Real>(pairs.data(), cnt.data(), nb, o);
                 };
-            // Through the page-locked block: from pageable memory the runtime would first drain the
-            // stream, which now holds the whole tree build.
-            std::copy(&tree_->r_src_cnt_with_halo[0], &tree_->r_src_cnt_with_halo[0] + nb, md_->h_counts);
-            bi.h_src_cnt_with_halo = md_->h_counts;
-            if (tree_->r_trg_cnt_owned.Dim()) {
-                std::copy(&tree_->r_trg_cnt_owned[0], &tree_->r_trg_cnt_owned[0] + nb, md_->h_counts + nb);
-                bi.h_trg_cnt_owned = md_->h_counts + nb;
+            std::span<const sctl::Long> cnt;
+            dev_tree_->Data("pdmk_src", cnt);
+            bi.d_src_cnt_with_halo = cnt.data();
+            if (n_trg) {
+                dev_tree_->Data("pdmk_trg", cnt);
+                bi.d_trg_cnt_owned = cnt.data();
             }
             bi.owned_begin = node_begin;
             bi.owned_end = node_end;
@@ -530,23 +508,18 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         compute_device_metadata<Real, DIM>(mi, m.out);
     }
 
-    { // only the proxy readbacks, which the pass enqueues first; the rest of it is still running
-        finish_proxy_metadata<Real>(md_->out);
-        if (nb) {
-            tree_->proxy_coeffs_counts.ReInit(nb, sctl::Ptr2Itr<sctl::Long>(md_->out.h_proxy_counts_up, nb), false);
-            tree_->proxy_coeffs_downward_dim = md_->out.h_proxy_totals[1];
-        }
-    }
-    dev_tree_->AddData("proxy_coeffs", 1, tree_->proxy_coeffs_counts); // the tree sums these across ranks
     {
         NvtxPass gprof("device_metadata_join", stream);
         sctl::Profile::Scoped profile("device_metadata_join", &comm);
         finish_device_metadata<Real>(md_->out, tree_->n_levels());
         tree_->pw_out_size = md_->out.pw_out_size;
+        tree_->proxy_coeffs_downward_dim = nb ? md_->out.h_proxy_totals[1] : 0;
         md_->shift_halo.resize(md_->out.n_shift_groups);
         fill_shift_halos<Real, DIM>(md_->in, md_->out, md_->shift_halo.data());
         md_->release_scratch();
     }
+    // the tree sums these across ranks
+    dev_tree_->AddData("proxy_coeffs", 1, {md_->out.d_proxy_counts_up, tree_->n_boxes()});
 
     { // build the device state
         sctl::Profile::Scoped profile("state_ctor", &comm);
@@ -555,11 +528,10 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         inputs.topology.d_nbr = reinterpret_cast<const long *>(dev_tree_->Lists().nbr.data());
         inputs.worklists.d_shift_halo = md_->shift_halo.data();
         { // views into the tree's storage
-            sctl::Vector<sctl::Long> cnt;
-            inputs.scratch.d_proxy_coeffs = dev_tree_->Data("proxy_coeffs", cnt);
-            inputs.particles.d_r_src = dev_tree_->Data("pdmk_src", cnt);
+            inputs.scratch.d_proxy_coeffs = dev_tree_->Data("proxy_coeffs");
+            inputs.particles.d_r_src = dev_tree_->Data("pdmk_src");
             if (n_trg)
-                inputs.particles.d_r_trg = dev_tree_->Data("pdmk_trg", cnt);
+                inputs.particles.d_r_trg = dev_tree_->Data("pdmk_trg");
         }
         state_ = std::make_unique<State<Real, DIM>>(inputs);
     }
@@ -601,21 +573,16 @@ void Tree<Real, DIM>::eval() {
     if (GetComm().Size() > 1) { // sum each box's partial expansions over the ranks holding it
         DMK_CHECK_CUDA(cudaStreamSynchronize(ws));
         dev_tree_->ReduceBroadcast("proxy_coeffs");
-        sctl::Vector<sctl::Long> cnt;
-        const auto span = dev_tree_->Data("proxy_coeffs", cnt);
-        state_->scratch.d_proxy_coeffs_upward = span;
+        std::span<const sctl::Long> cnt;
+        state_->scratch.d_proxy_coeffs_upward = dev_tree_->Data("proxy_coeffs", cnt);
 
         // the exchange relays the data set, so the per-box offsets are rebuilt from its counts
-        const sctl::Long n_boxes = cnt.Dim();
-        sctl::ScratchBuf<sctl::Long> off(n_boxes);
-        sctl::omp_par::scan(cnt.begin(), off.begin(), n_boxes, sctl::Long(0));
-        SCTL_ASSERT_MSG((std::size_t)(off[n_boxes - 1] + cnt[n_boxes - 1]) == span.size(),
-                        "pt::Tree: proxy counts disagree with the exchanged storage");
-#pragma omp parallel for schedule(static)
-        for (sctl::Long b = 0; b < n_boxes; ++b)
-            if (!cnt[b])
-                off[b] = -1;
-        state_->scratch.d_proxy_offsets_upward.upload(&off[0], n_boxes);
+        auto &off = state_->scratch.d_proxy_offsets_upward;
+        off.resize(cnt.size());
+        proxy_offsets(cnt.data(), cnt.size(), off.data());
+        const auto exchanged = cuda_helpers::DeviceEvent::disable_timing();
+        DMK_CHECK_CUDA(cudaEventRecord(exchanged, 0));
+        DMK_CHECK_CUDA(cudaStreamWaitEvent(ws, exchanged, 0));
     }
     {
         NvtxPass r("pt_form_outgoing", ws);
@@ -651,8 +618,7 @@ void Tree<Real, DIM>::desort_potentials(Real *pot_src, Real *pot_trg) {
     const auto &o = state_->outputs;
     const auto give_back = [this](const char *name, const Real *d_sorted, std::size_t n_sorted, Real *out,
                                   sctl::Long n_out) {
-        sctl::Vector<sctl::Long> cnt;
-        const auto view = dev_tree_->Data(name, cnt);
+        const auto view = dev_tree_->Data(name);
         SCTL_ASSERT_MSG(view.size() == n_sorted, "pt::Tree::desort_potentials: the tree holds a different count");
         DMK_CHECK_CUDA(cudaMemcpy(view.data(), d_sorted, n_sorted * sizeof(Real), cudaMemcpyDeviceToDevice));
         dev_tree_->GetParticleData(name, out, n_out, space_);
@@ -703,12 +669,11 @@ template <typename Real, int DIM>
 void Tree<Real, DIM>::bind_charges() {
     // Re-queried rather than carried from the scatter: any node data registered in between may
     // have moved the particle arena.
-    sctl::Vector<sctl::Long> cnt;
-    const auto charge_span = dev_tree_->Data("pdmk_charge", cnt);
+    const auto charge_span = dev_tree_->Data("pdmk_charge");
     Real *d_normal = nullptr;
     sctl::Long n_normal = 0;
     if (tree_->params.kernel == DMK_STRESSLET) {
-        const auto normal_span = dev_tree_->Data("pdmk_normal", cnt);
+        const auto normal_span = dev_tree_->Data("pdmk_normal");
         d_normal = normal_span.data();
         n_normal = normal_span.size();
     }

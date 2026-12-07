@@ -22,7 +22,6 @@
 #include <limits>
 #include <map>
 #include <mutex>
-#include <numeric>
 #include <omp.h>
 #include <sctl/profile.hpp>
 #include <tuple>
@@ -266,16 +265,11 @@ void DMKPtTree<Real, DIM>::build_tree(const sctl::Vector<Real> &r_src, const sct
 }
 
 template <typename Real, int DIM>
-void DMKPtTree<Real, DIM>::adopt_device_tree(sctl::Long node_begin, sctl::Long node_end) {
+void DMKPtTree<Real, DIM>::adopt_device_tree(sctl::Long n_boxes, sctl::Long node_begin, sctl::Long node_end) {
     sctl::Profile::Scoped profile("adopt_device_tree", &comm_);
     owned_node_begin = node_begin;
     owned_node_end = node_end;
-    n_boxes_adopted = r_src_cnt_with_halo.Dim();
-    // The source broadcast leaves the owned nodes' counts unchanged, so the halo counts over the
-    // owned run are the owned counts.
-    n_src_before_owned = std::accumulate(r_src_cnt_with_halo.begin(), r_src_cnt_with_halo.begin() + node_begin, 0L);
-    n_src_owned = std::accumulate(r_src_cnt_with_halo.begin() + node_begin, r_src_cnt_with_halo.begin() + node_end, 0L);
-    n_trg_owned = std::accumulate(r_trg_cnt_owned.begin(), r_trg_cnt_owned.end(), 0L);
+    n_boxes_adopted = n_boxes;
     topology_adopted = true;
     logger->debug("adopted the device tree's {} nodes", n_boxes_adopted);
 }

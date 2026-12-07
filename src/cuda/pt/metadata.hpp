@@ -43,8 +43,8 @@ enum OffsetKind {
     n_offset_kinds
 };
 
-/// The tree arrays this pass reads, plus the per-box particle counts the device tree keeps on the
-/// host. Reproduces DMKPtTree::accumulate_subtree_counts, compute_proxy_expansion_flags,
+/// The tree arrays this pass reads, its per-box particle counts included. Reproduces
+/// DMKPtTree::accumulate_subtree_counts, compute_proxy_expansion_flags,
 /// compute_proxy_evaluation_flags and compute_data_offsets, so neither the neighbour list nor a
 /// level sweep is needed here. Owned counts are the halo counts restricted to the owned node range.
 struct BoxStatusOutputs;
@@ -59,8 +59,8 @@ struct BoxStatusInputs {
     /// With several ranks: once the subtree counts are in, replaces the leafness with the one over
     /// every rank holding a box and fills `d_src_counts_global`; the plane-wave flags follow it.
     std::function<void(BoxStatusOutputs &)> globalize;
-    const sctl::Long *h_src_cnt_with_halo = nullptr; ///< [n_boxes] host, this box only
-    const sctl::Long *h_trg_cnt_owned = nullptr;     ///< [n_boxes] host, this box only; null if no targets
+    const sctl::Long *d_src_cnt_with_halo = nullptr; ///< [n_boxes] device, this box only
+    const sctl::Long *d_trg_cnt_owned = nullptr;     ///< [n_boxes] device, this box only; null if no targets
     long owned_begin = 0;                            ///< the owned nodes are one contiguous range
     long owned_end = 0;
     long n_boxes = 0;
@@ -93,15 +93,22 @@ struct BoxStatusOutputs {
 template <int DIM>
 void box_status(const BoxStatusInputs<DIM> &in, BoxStatusOutputs &out);
 
+/// For `globalize`: one pair per box, the counts the tree registers the pairs below with.
+void node_status_counts(long n_boxes, sctl::Long *d_cnt);
+
 /// For `globalize`: each box's pair (refined at this rank, sources this rank owns under it), as the
 /// tree reduces it over the ranks holding the box.
 template <typename Real, int DIM>
 void node_status_local(const BoxStatusInputs<DIM> &in, const BoxStatusOutputs &out, Real *d_pairs);
 
-/// For `globalize`: from the reduced pairs, of which box i holds `h_held[i]` (0 or 1), a box is a
+/// For `globalize`: from the reduced pairs, of which box i holds `d_held[i]` (0 or 1), a box is a
 /// leaf where no rank refined it. One holding none is a coarse fill node of another rank's subtree.
 template <typename Real>
-void node_status_global(const Real *d_pairs, const sctl::Long *h_held, long n_boxes, BoxStatusOutputs &out);
+void node_status_global(const Real *d_pairs, const sctl::Long *d_held, long n_boxes, BoxStatusOutputs &out);
+
+/// The upward proxy offsets from the tree's per-box counts once the ranks have exchanged them: their
+/// exclusive scan, with -1 where a box holds none. On the legacy stream.
+void proxy_offsets(const sctl::Long *d_cnt, long n_boxes, long *d_off);
 
 /// The tree's node arrays, as the device already holds them, plus what box_status derived.
 /// `is_global_leaf` is deliberately separate from `attr`: leafness as the interaction lists define
@@ -176,9 +183,7 @@ struct DeviceMetadataOutputs {
     long *d_proxy_off_down = nullptr;  ///< [n_boxes]
     long *d_proxy_counts_up = nullptr; ///< [n_boxes]
     long *d_proxy_totals = nullptr;    ///< [2] upward, downward slot totals
-    long *h_proxy_counts_up = nullptr; ///< [n_boxes] page-locked; the tree's AddData needs it host-side
-    long *h_proxy_totals = nullptr;    ///< [2] page-locked
-    cudaEvent_t proxy_ready = nullptr; ///< signalled once the two readbacks above have landed
+    long *h_proxy_totals = nullptr;    ///< [2] page-locked, landed by the join
 
     int *d_pw_eval_flat = nullptr;     ///< [n_boxes] per-level plane-wave boxes, in box order within a level
     int *d_pw_form_flat = nullptr;     ///< [n_boxes]
@@ -254,11 +259,6 @@ int level_scratch_size(int n_levels);
 /// charge2proxy groups and the per-level lists to_build_inputs used to derive. Enqueues only.
 template <typename Real, int DIM>
 void compute_device_metadata(const DeviceMetadataInputs<Real, DIM> &in, DeviceMetadataOutputs<Real> &out);
-
-/// Waits only for the proxy readbacks, which the pass enqueues first, rather than for the whole
-/// pass; the host needs the counts well before the rest of the metadata is done.
-template <typename Real>
-void finish_proxy_metadata(const DeviceMetadataOutputs<Real> &out);
 
 /// Enqueued by compute_device_metadata and joined here; the host is free to build its own
 /// metadata in between. Fills the scalars in `out` from the join block.

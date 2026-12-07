@@ -727,8 +727,8 @@ struct DMKPtTree : public sctl::PtTree<Real, DIM> {
     void build_tree(const sctl::Vector<Real> &r_src, const sctl::Vector<Real> &charge,
                     const sctl::Vector<Real> &normals, const sctl::Vector<Real> &r_trg);
 
-    /// Use the device tree's nodes; this rank owns [node_begin, node_end).
-    void adopt_device_tree(sctl::Long node_begin, sctl::Long node_end);
+    /// Use the device tree's `n_boxes` nodes; this rank owns [node_begin, node_end).
+    void adopt_device_tree(sctl::Long n_boxes, sctl::Long node_begin, sctl::Long node_end);
 
     // Metadata generation subroutines
     void compute_data_offsets();

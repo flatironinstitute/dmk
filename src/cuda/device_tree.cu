@@ -87,15 +87,31 @@ void PtTree<Real, DIM>::DeleteParticleData(const std::string &data_name) {
 }
 
 template <class Real, Integer DIM>
-void PtTree<Real, DIM>::AddData(const std::string &name, Long dof, const Vector<Long> &cnt) {
-    p_->tree.template AddData<Real>(name, dof, cnt);
+void PtTree<Real, DIM>::AddData(const std::string &name, Long dof, std::span<const Long> cnt) {
+    using View = typename Impl::Tree::template View<const Long>;
+    p_->tree.template AddData<Real>(name, dof, View(cnt.data(), cnt.size()));
 }
 
 template <class Real, Integer DIM>
-std::span<Real> PtTree<Real, DIM>::Data(const std::string &name, Vector<Long> &cnt) {
+std::span<Real> PtTree<Real, DIM>::Data(const std::string &name) {
+    std::span<const Long> cnt;
+    return Data(name, cnt);
+}
+
+template <class Real, Integer DIM>
+std::span<Real> PtTree<Real, DIM>::Data(const std::string &name, std::span<const Long> &cnt) {
     typename Impl::Tree::template View<Real> v;
-    p_->tree.GetData(v, cnt, name);
+    typename Impl::Tree::template View<const Long> c;
+    p_->tree.GetData(v, c, name);
+    cnt = {c.ptr, (std::size_t)c.size()};
     return {v.ptr, (std::size_t)v.size()};
+}
+
+template <class Real, Integer DIM>
+typename PtTree<Real, DIM>::ItemCounts PtTree<Real, DIM>::Counts(const std::string &name) const {
+    ItemCounts c;
+    p_->tree.GetItemCounts(name, c.before_owned, c.owned, c.total);
+    return c;
 }
 
 template <class Real, Integer DIM>
