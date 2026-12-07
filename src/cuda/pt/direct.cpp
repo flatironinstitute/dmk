@@ -259,7 +259,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         std::ostringstream tune_key_ss;
         tune_key_ss << "PtDirect|real=" << jit_real_name<Real>() << "|kernel=" << int(s.kernel) << "|dim=" << DIM
                     << "|vps=" << values_per_source << "|nlist1=" << s.topology.nlist1_stride << "|el=" << eval_level;
-        tune_key_ss << "|occ=" << occupancy_octave;
+        tune_key_ss << "|occ=" << occupancy_octave << "|waves=" << waves_octave(bench_args.n_work);
         // Pack degrees change the unrolled Horner's register profile, so they need their own
         // tuning entry. n_digits and beta determine the degrees; direct_coeffs_by_level is
         // populated for Yukawa only and so cannot carry this alone.

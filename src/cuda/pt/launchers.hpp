@@ -77,6 +77,11 @@ std::size_t device_max_shared_bytes();
 /// loads.
 int resident_blocks_per_sm(std::size_t shared_bytes, int block_size);
 
+/// Tuning bucket for a launch of `blocks` blocks: the octave of blocks per SM, clamped to
+/// [1/16, 32]. A grid that underfills the device tunes differently from one that fills it, and
+/// past a few waves the optimum stops moving, so one cache serves every problem size.
+long waves_octave(long blocks);
+
 /// Tune `launch_one` over `space` then run the winning config on `stream`.
 /// For additive kernels (whose re-runs corrupt their output), pass the output
 /// buffer base + element count so the tuner snapshots/restores it around each

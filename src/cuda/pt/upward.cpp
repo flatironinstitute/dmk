@@ -158,7 +158,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
             std::ostringstream tune_key;
             tune_key << "PtCharge2Proxy|real=" << jit_real_name<Real>() << "|n_order=" << a.n_order
                      << "|n_charge_dim=" << a.n_charge_dim << "|ball_r2=" << f.proxy_ball_r2
-                     << "|su=" << c2p_src_unroll(a.n_charge_dim);
+                     << "|su=" << c2p_src_unroll(a.n_charge_dim) << "|waves=" << waves_octave(n_launch);
             tune_key << "|src=" << jit::jit_source_hash("pt/charge2proxy.cu");
             const std::string tk = tune_key.str();
 
@@ -248,7 +248,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
             ta.proxy_flat = s.scratch.d_proxy_coeffs_upward.data();
             ta.proxy_offsets = s.scratch.d_proxy_offsets_upward.data();
             ta.umat_flat = f.d_c2p.data();
-            launch_tensorprod_up<Real>(ta, proxy_count, stream, L == tune_level);
+            launch_tensorprod_up<Real>(ta, proxy_count, stream, L == tune_level, w.tp_up_par_count_h[tune_level]);
         }
     }
 }

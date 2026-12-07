@@ -36,7 +36,7 @@ std::size_t tp_up_shared_bytes(int n, int k_tile, std::size_t sizeof_real) {
 
 template <typename Real>
 void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
-                       bool tune_here) {
+                       bool tune_here, long tune_blocks) {
     if (args.n_pairs == 0)
         return;
     const int grid = args.n_pairs;
@@ -62,7 +62,7 @@ void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_
 
     std::ostringstream tune_key;
     tune_key << "PtTensorprod|real=" << jit_real_name<Real>() << "|n_order=" << args.n_order
-             << "|n_charge_dim=" << args.n_charge_dim;
+             << "|n_charge_dim=" << args.n_charge_dim << "|waves=" << waves_octave(tune_blocks);
     tune_key << "|src=" << jit::jit_source_hash("pt/tensorprod.cu");
     const std::string tk = tune_key.str();
 
@@ -107,7 +107,7 @@ void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_
 
 template <typename Real>
 void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
-                          bool tune_here) {
+                          bool tune_here, long tune_blocks) {
     if (args.n_par == 0)
         return;
     static JitCache cache;
@@ -159,7 +159,8 @@ void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t pro
 
     std::ostringstream tune_key;
     tune_key << "PtTensorprodUp|real=" << jit_real_name<Real>() << "|n_order=" << n_order
-             << "|n_charge_dim=" << args.n_charge_dim << "|src=" << jit::jit_source_hash("pt/tensorprod_up.cu");
+             << "|n_charge_dim=" << args.n_charge_dim << "|waves=" << waves_octave(tune_blocks)
+             << "|src=" << jit::jit_source_hash("pt/tensorprod_up.cu");
     const std::string tk = tune_key.str();
 
     const std::vector<TuningParameter> space{{"BLOCK_SIZE", {128, 256, 512, 1024}}, {"K_TILE", {1, 2, 3, 4, 6}}};
@@ -188,9 +189,9 @@ void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t pro
                            proxy_count, stream, canonicalize);
 }
 
-template void launch_tensorprod<float>(dmk::cuda::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool);
-template void launch_tensorprod<double>(dmk::cuda::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool);
-template void launch_tensorprod_up<float>(dmk::cuda::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool);
-template void launch_tensorprod_up<double>(dmk::cuda::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool);
+template void launch_tensorprod<float>(dmk::cuda::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod<double>(dmk::cuda::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod_up<float>(dmk::cuda::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod_up<double>(dmk::cuda::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
 
 } // namespace dmk::cuda::pt

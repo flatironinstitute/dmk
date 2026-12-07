@@ -67,7 +67,7 @@ void launch_shift_pw(std::vector<dmk::cuda::ShiftPwArgs<Real>> &args_h, int n_pw
 
     std::ostringstream tune_key;
     tune_key << "PtShiftPw|real=" << jit_real_name<Real>() << "|n_live=" << n_pw_live << "|slab=" << pw_slab
-             << "|n_charge_dim=" << n_charge_dim;
+             << "|n_charge_dim=" << n_charge_dim << "|waves=" << waves_octave(n_groups);
     tune_key << "|src=" << jit::jit_source_hash("pt/shiftpw.cu");
     const std::string tk = tune_key.str();
 
@@ -188,7 +188,8 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
             ta.proxy_flat = sc.d_proxy_coeffs_downward.data();
             ta.proxy_offsets = sc.d_proxy_offsets_downward.data();
             ta.umat_flat = f.d_p2c.data();
-            launch_tensorprod<Real>(ta, sc.d_proxy_coeffs_downward.size(), stream, L == tune_level);
+            launch_tensorprod<Real>(ta, sc.d_proxy_coeffs_downward.size(), stream, L == tune_level,
+                                    w.tp_count_h[tune_level]);
         }
     }
 }

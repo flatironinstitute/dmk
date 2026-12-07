@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -63,6 +64,11 @@ const cudaDeviceProp &device_prop() {
 std::size_t device_max_shared_bytes() {
     const cudaDeviceProp &p = device_prop();
     return p.sharedMemPerBlockOptin > 0 ? std::size_t(p.sharedMemPerBlockOptin) : std::size_t(p.sharedMemPerBlock);
+}
+
+long waves_octave(long blocks) {
+    const double per_sm = double(std::max(blocks, 1L)) / device_prop().multiProcessorCount;
+    return std::lround(std::log2(std::clamp(per_sm, 1.0 / 16, 32.0)));
 }
 
 int resident_blocks_per_sm(std::size_t shared_bytes, int block_size) {

@@ -16,10 +16,10 @@ namespace dmk::cuda::pt {
 
 template <typename Real>
 void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
-                       bool tune_here);
+                       bool tune_here, long tune_blocks);
 
 template <typename Real>
 void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
-                          bool tune_here);
+                          bool tune_here, long tune_blocks);
 
 } // namespace dmk::cuda::pt
