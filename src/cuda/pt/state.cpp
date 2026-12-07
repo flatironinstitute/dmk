@@ -208,15 +208,25 @@ PwSlabLayout pw_slab_layout(DMKPtTree<Real, DIM> &tree) {
     // cube, so modes past the band edge fall outside the prolate window's support and the multiply
     // sets them to exactly zero. Taking the mask from the tabulated values rather than from the
     // ball geometry means kernels that build the FT by quadrature, with no hard gate, keep every
-    // mode and simply see no pruning. DMK_PW_MASK=0 disables.
+    // mode. Those are pruned by also dropping modes whose FT is below 0.01 eps of the level's largest,
+    // which leaves the error unchanged. DMK_PW_MASK=0 disables; DMK_PW_MASK_TOL overrides the fraction.
     const bool prune = [] {
         const char *v = std::getenv("DMK_PW_MASK");
         return !v || std::atoi(v) != 0;
     }();
+    const Real tol = [&] {
+        const char *v = std::getenv("DMK_PW_MASK_TOL");
+        return Real(v ? std::atof(v) : 0.01 * tree.params.eps);
+    }();
     std::vector<char> live(n_pw_modes, !prune);
-    for (int m = 0; m < n_pw_modes && prune; ++m)
-        for (int L = 0; L < n_levels && !live[m]; ++L)
-            live[m] = tree.difference_fourier_data[L].radialft[m] != Real{0};
+    for (int L = 0; L < n_levels && prune; ++L) {
+        const auto &ft = tree.difference_fourier_data[L].radialft;
+        Real ft_max{0};
+        for (int m = 0; m < n_pw_modes; ++m)
+            ft_max = std::max(ft_max, std::abs(ft[m]));
+        for (int m = 0; m < n_pw_modes; ++m)
+            live[m] |= std::abs(ft[m]) > tol * ft_max;
+    }
 
     // Each (m2, m3) pencil keeps one run of m1 symmetric about the zero mode: everything from its
     // first live mode to its last, widened to its mirror. A dead mode inside the run is harmless, as
