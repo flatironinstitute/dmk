@@ -766,6 +766,12 @@ void Tree<Real, DIM>::scatter_charges() {
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::bind_charges() {
+    // Sync streams to avoid race from stream 0: the particles and charges were placed on it, and the
+    // non-blocking eval streams do not wait on it.
+    const auto placed = cuda_helpers::DeviceEvent::disable_timing();
+    DMK_CHECK_CUDA(cudaEventRecord(placed, 0));
+    DMK_CHECK_CUDA(cudaStreamWaitEvent(state_->direct_stream, placed, 0));
+    DMK_CHECK_CUDA(cudaStreamWaitEvent(state_->downward_stream, placed, 0));
     // Re-queried rather than carried from the scatter: any node data registered in between may
     // have moved the particle arena.
     const auto charge_span = dev_tree_->Data("pdmk_charge");
