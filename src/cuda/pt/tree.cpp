@@ -151,32 +151,26 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, DMKPtTree<Real, DI
         cuda_helpers::pinned_free(stage.first, stage.second);
 }
 
-// Rank 0 reads the tuning cache for the whole communicator and is its only writer
+// Rank 0 reads the tuning cache for the whole communicator, once per process, and is its only writer. Results
+// tuned later are kept in memory, so creating a tree touches no files.
 void share_tuning_cache(const sctl::Comm &comm) {
     if (jit::env_flag_enabled("DMK_JIT_AUTOTUNE_DISABLE"))
         return;
-    static std::tuple<std::filesystem::path, sctl::Long, bool> held{{}, -1, false};
+    static std::pair<std::filesystem::path, bool> held{{}, false};
     const auto path = jit::default_tuning_cache_path();
     const bool writer = comm.Rank() == 0;
-    sctl::Long size = 0;
-    if (writer) {
-        std::error_code ec;
-        const auto bytes = std::filesystem::file_size(path, ec);
-        size = ec ? 0 : bytes;
-    }
-    comm.Bcast(&size, 1, 0);
-    const sctl::Long stale = held != std::make_tuple(path, size, writer);
+    const sctl::Long stale = held != std::make_pair(path, writer);
     sctl::Long any_stale = 0;
     comm.Allreduce(&stale, &any_stale, 1, sctl::CommOp::MAX);
     if (!any_stale)
         return;
     std::string contents = writer ? jit::read_tuning_cache(path) : std::string();
-    size = contents.size();
+    sctl::Long size = contents.size();
     comm.Bcast(&size, 1, 0);
     contents.resize(size);
     comm.Bcast(contents.data(), size, 0);
     jit::preload_tuning_cache(path, contents, writer);
-    held = {path, size, writer};
+    held = {path, writer};
 }
 
 /// The caller's coordinates on the device: used in place from device memory, else uploaded into `staged`.
