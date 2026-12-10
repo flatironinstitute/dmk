@@ -13,6 +13,8 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +44,7 @@ using jit::JitKey;
 //   DMK_DIRECT_CULL_TILE  lanes per cull group; must be a power-of-two divisor of 32
 //   DMK_DIRECT_EVAL_UNROLL  unroll factor for the survivor loop. A knob and not a tuning
 //                         axis because the grid is exhaustive and compiles inside the benchmark
+//   DMK_DIRECT_N3L        0 keeps the Newton's-third-law variant out of the tuning space
 int env_int(const char *name, int fallback) {
     const char *value = std::getenv(name);
     if (!value || !*value)
@@ -99,6 +102,11 @@ bool takes_eval_level(dmk_ikernel kernel) {
     return kernel == DMK_LAPLACE || kernel == DMK_SQRT_LAPLACE || kernel == DMK_LAPLACE_DIPOLE;
 }
 
+// The direct tuning bucket. One block per target box, so the optimum is roughly the smallest
+// BLOCK_SIZE x TARGETS_PER_THREAD covering a box, and a config tuned at one occupancy can cost
+// several times its tuned runtime at another. Both axes are powers of two, hence octaves.
+long octave(int occupancy) { return std::lround(std::log2(std::max(occupancy, 1))); }
+
 int eval_level_for(dmk_eval_type ev) {
     if (ev == DMK_POTENTIAL || ev == DMK_VELOCITY)
         return 1;
@@ -146,7 +154,8 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     // 32-entry survivor list per cull group per warp. The list holds source indices
     // (PREFILTER 1/2) or the compacted source data (PREFILTER 3). Must match the carve-up
     // in DirectByBoxBody exactly.
-    const auto shared_bytes_for = [&](int src_tile, int block_size, int targets) {
+    // N3L also stages up to 32 survivors per warp, twice over, with each one's output offset.
+    const auto shared_bytes_for = [&](int src_tile, int block_size, int targets, bool n3l) {
         std::size_t bytes = stage_src ? std::size_t(src_tile) * values_per_source * sizeof(Real) : 0;
         if (prefilter == 0)
             return bytes;
@@ -161,15 +170,24 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         // shared cursor in Real units before carving the regions that follow it.
         bytes += (prefilter == 3) ? slots * vps_pad * sizeof(Real)
                                   : ((slots * sizeof(int) + sizeof(Real) - 1) / sizeof(Real)) * sizeof(Real);
+        if (n3l)
+            bytes += warps * (64 * vps_pad * sizeof(Real) + 32 * sizeof(long));
         return bytes;
     };
+
+    // N3L pairs each owned box with the higher-numbered ones only, so it applies where targets
+    // are the sources (the src pass) and the kernel's reaction is its own output with the
+    // gradient negated: one charge, no normal, no periodic images.
+    const bool n3l_src = env_int("DMK_DIRECT_N3L", 1) && !periodic && input_dim == 1 && normal_dim == 0 &&
+                         prefilter == 3 && cull_tile == 32 && !stage_src && !prefilter_stats;
 
     // Selectivity counters live in a small static device buffer: this is a dev-only knob,
     // so it is not worth a State member, and it forces a sync to read back.
     constexpr int kCullStats = 6;
     static unsigned long long *d_cull_stats = nullptr;
     if (prefilter_stats && !d_cull_stats)
-        DMK_CHECK_CUDA(cudaMalloc(&d_cull_stats, kCullStats * sizeof(unsigned long long)));
+        d_cull_stats = static_cast<unsigned long long *>(
+            cuda_helpers::pool_alloc(kCullStats * sizeof(unsigned long long), stream));
     if (prefilter_stats)
         DMK_CHECK_CUDA(cudaMemsetAsync(d_cull_stats, 0, kCullStats * sizeof(unsigned long long), stream));
 
@@ -199,9 +217,9 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     }
 
     dmk::cuda::DirectByBoxArgs<Real> a_src = base;
-    a_src.r_target_flat = s.particles.d_r_src.data();
-    a_src.r_target_offsets = s.particles.d_r_src_offsets.data();
-    a_src.target_counts = s.particles.d_src_counts.data();
+    a_src.r_target_flat = s.particles.d_r_src_owned.data();
+    a_src.r_target_offsets = s.particles.d_r_src_offsets_owned.data();
+    a_src.target_counts = s.particles.d_src_counts_owned.data();
     a_src.pot_flat = s.outputs.d_pot_direct_src.data();
     a_src.pot_offsets = s.outputs.d_pot_src_offsets.data();
 
@@ -220,22 +238,30 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
                            const dmk::cuda::DirectByBoxArgs<Real> &args, cudaStream_t st) {
         if (args.n_work == 0)
             return;
+        // N3L adds into its targets from other blocks, so the output starts from zero. Only the
+        // src pass runs it.
+        const bool n3l = config.count("N3L") && config.at("N3L");
+        if (n3l)
+            DMK_CHECK_CUDA(cudaMemsetAsync(args.pot_flat, 0, s.outputs.pot_src_size * sizeof(Real), st));
         const std::size_t shared_bytes =
-            shared_bytes_for(config.at("SRC_TILE"), config.at("BLOCK_SIZE"), config.at("TARGETS_PER_THREAD"));
-        kernel->launch(dim3(args.n_work, 1, 1), dim3(config.at("BLOCK_SIZE"), 1, 1), shared_bytes, st, args);
+            shared_bytes_for(config.at("SRC_TILE"), config.at("BLOCK_SIZE"), config.at("TARGETS_PER_THREAD"), n3l);
+        const int bpb = config.count("BOXES_PER_BLOCK") ? config.at("BOXES_PER_BLOCK") : 1;
+        kernel->launch(dim3((args.n_work + bpb - 1) / bpb, 1, 1), dim3(config.at("BLOCK_SIZE"), 1, 1), shared_bytes, st,
+                       args);
     };
 
     // Bake coefficients, tune, and compile for one eval level. `bench_args` supplies
     // the tuning launch, so its pot buffer must match that level's output dim. One
     // coefficient pack serves both levels: beta carries the gradient bandlimiting, so
     // the gradient is the analytic derivative of the same polynomial.
-    auto resolve = [&](int eval_level, const dmk::cuda::DirectByBoxArgs<Real> &bench_args)
-        -> std::pair<std::shared_ptr<jit::JitKernel>, TuningParams> {
+    auto resolve = [&](int eval_level, long occupancy_octave, const dmk::cuda::DirectByBoxArgs<Real> &bench_args,
+                       bool n3l_ok) -> std::pair<std::shared_ptr<jit::JitKernel>, TuningParams> {
         // Shape-only: the tuning optimum (and the persistent JSON key) depends on
         // launch geometry, not on the coefficient values.
         std::ostringstream tune_key_ss;
         tune_key_ss << "PtDirect|real=" << jit_real_name<Real>() << "|kernel=" << int(s.kernel) << "|dim=" << DIM
                     << "|vps=" << values_per_source << "|nlist1=" << s.topology.nlist1_stride << "|el=" << eval_level;
+        tune_key_ss << "|occ=" << occupancy_octave << "|waves=" << waves_octave(bench_args.n_work);
         // Pack degrees change the unrolled Horner's register profile, so they need their own
         // tuning entry. n_digits and beta determine the degrees; direct_coeffs_by_level is
         // populated for Yukawa only and so cannot carry this alone.
@@ -246,8 +272,9 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         // its own tuning entry; without this a config cached for one variant is silently
         // reused for another and the comparison measures nothing.
         tune_key_ss << "|pf=" << prefilter << "|ct=" << cull_tile << "|pfs=" << prefilter_stats << "|eu=" << eval_unroll
-                    << "|ss=" << stage_src;
-        tune_key_ss << "|src=" << jit::jit_source_hash("pt/direct.cu");
+                    << "|ss=" << stage_src << "|n3l=" << n3l_ok;
+        tune_key_ss << "|src=" << jit::jit_source_hash("pt/direct.cu")
+                    << "|ev=" << jit::jit_header_hash("dmk/cuda/poly_evaluators_device.hpp");
         const std::string tune_key = tune_key_ss.str();
 
         // `plans` is process-wide and hits before coefficients are generated, so its
@@ -306,6 +333,8 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             key.sm_major = cache.sm_major();
             key.sm_minor = cache.sm_minor();
             key.params = cfg;
+            key.params.emplace("N3L", 0);
+            key.params.emplace("BOXES_PER_BLOCK", 1);
             // Emitted into the source as `constexpr int PERIODIC` and folded into the
             // module cache key, which the coefficient-derived kernel_name cannot
             // distinguish: the two variants bake identical coefficients.
@@ -322,22 +351,34 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         const cudaDeviceProp &prop = device_prop();
         const std::size_t max_shared = device_max_shared_bytes();
 
-        const std::vector<TuningParameter> space{
+        std::vector<TuningParameter> space{
             {"SRC_TILE", {16, 32, 64, 96, 128, 192, 256}},
             {"BLOCK_SIZE", {64, 128, 256, 512}},
             {"TARGETS_PER_THREAD", {1, 2, 3, 4}},
+            {"BOXES_PER_BLOCK", {1, 2, 4, 8}},
         };
-        const TuningParams defaults{{"SRC_TILE", 32}, {"BLOCK_SIZE", 128}, {"TARGETS_PER_THREAD", 1}};
+        TuningParams defaults{{"SRC_TILE", 32}, {"BLOCK_SIZE", 128}, {"TARGETS_PER_THREAD", 1}, {"BOXES_PER_BLOCK", 1}};
+        if (n3l_ok) {
+            space.push_back({"N3L", {0, 1}});
+            defaults["N3L"] = 1;
+        }
 
         const auto constraint = [&](const TuningParams &p) {
             const int st = p.at("SRC_TILE"), bs = p.at("BLOCK_SIZE"), tg = p.at("TARGETS_PER_THREAD");
+            const bool n3l = p.count("N3L") && p.at("N3L");
             if (st <= 0 || bs <= 0 || bs > prop.maxThreadsPerBlock || bs % 32 != 0 || tg < 1 || tg > 4)
+                return false;
+            // Several boxes per block: whole warps each, and no block barrier (the unstaged cull).
+            const int bpb = p.at("BOXES_PER_BLOCK");
+            if (bs % (32 * bpb) != 0 || (bpb > 1 && (prefilter != 3 || stage_src)))
                 return false;
             // Unstaged, SRC_TILE reaches nothing, so collapse the axis instead of timing the
             // same kernel seven times.
             if (!stage_src && st != defaults.at("SRC_TILE"))
                 return false;
-            return shared_bytes_for(st, bs, tg) <= max_shared;
+            if (n3l && tg != 1)
+                return false;
+            return shared_bytes_for(st, bs, tg, n3l) <= max_shared;
         };
         const auto benchmark = [&](const TuningParams &p) {
             return jit::benchmark_cuda_ms(stream, jit::CudaBenchmarkOptions{},
@@ -358,15 +399,17 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         return plan;
     };
 
-    const int el_src = eval_level_for(s.outputs.eval_src);
-    const int el_trg = eval_level_for(s.outputs.eval_trg);
-    const auto plan_src = resolve(el_src, a_src);
-    const auto plan_trg = (el_trg == el_src || s.outputs.pot_trg_size == 0) ? plan_src : resolve(el_trg, a_trg);
+    std::pair<std::shared_ptr<jit::JitKernel>, TuningParams> plan;
+    if (s.outputs.pot_src_size) {
+        plan = resolve(eval_level_for(s.outputs.eval_src), octave(s.topology.direct_occupancy_src), a_src, n3l_src);
+        launch_with(plan.first, plan.second, a_src, stream);
+    }
+    if (s.outputs.pot_trg_size) {
+        plan = resolve(eval_level_for(s.outputs.eval_trg), octave(s.topology.direct_occupancy_trg), a_trg, false);
+        launch_with(plan.first, plan.second, a_trg, stream);
+    }
 
-    launch_with(plan_src.first, plan_src.second, a_src, stream);
-    launch_with(plan_trg.first, plan_trg.second, a_trg, stream);
-
-    if (prefilter_stats) {
+    if (prefilter_stats && plan.first) {
         unsigned long long h[kCullStats] = {};
         DMK_CHECK_CUDA(cudaStreamSynchronize(stream));
         DMK_CHECK_CUDA(cudaMemcpy(h, d_cull_stats, sizeof(h), cudaMemcpyDeviceToHost));
@@ -383,7 +426,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         // TARGETS_PER_THREAD decide which targets share a warp (and so how tight a cull
         // group's box is), and SRC_TILE sets the chunking. Stats runs use the defaults, not
         // the tuned config, so these are not necessarily production's numbers.
-        const TuningParams &cfg = plan_src.second;
+        const TuningParams &cfg = plan.second;
         std::fprintf(stderr,
                      "[dmk direct prefilter] pf=%d cull_tile=%d block=%d targets=%d src_tile=%d\n"
                      "  per (src,group): scanned=%llu survived=%.1f%% needed=%.1f%% (aabb slack %.1f pts)\n"

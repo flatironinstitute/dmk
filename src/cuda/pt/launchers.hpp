@@ -56,12 +56,15 @@ TuningParams autotune_config(const std::string &tune_key, const std::string &ker
 /// collapse onto it. Only valid where the extent is fixed at compile time.
 TuningParams clamp_tiles(TuningParams params, const std::vector<std::pair<const char *, int>> &tile_extents);
 
-/// Opt in to >48KB dynamic shared memory for a compiled kernel (no-op below the
-/// static limit). Must be called before launching with that shared_bytes.
+/// Static __shared__ bytes a compiled kernel uses; shares the per-block budget with the dynamic
+/// request, so the opt-in threshold has to include it.
+std::size_t static_smem(const jit::JitKernel &kernel);
+
+/// Opt in to >48KB shared memory for a compiled kernel (no-op below the static limit). Must be
+/// called before launching with that shared_bytes.
 void set_max_dynamic_smem(const jit::JitKernel &kernel, std::size_t shared_bytes);
 
-/// Properties of the current device, queried once and cached. GPU eval is
-/// single-device (single rank).
+/// Properties of the device this rank selected, queried once and cached.
 const cudaDeviceProp &device_prop();
 
 /// Max opt-in dynamic shared memory per block for the current device.
@@ -73,6 +76,11 @@ std::size_t device_max_shared_bytes();
 /// for an occupancy it will never get and pays for the shortfall by serializing
 /// loads.
 int resident_blocks_per_sm(std::size_t shared_bytes, int block_size);
+
+/// Tuning bucket for a launch of `blocks` blocks: the octave of blocks per SM, clamped to
+/// [1/16, 32]. A grid that underfills the device tunes differently from one that fills it, and
+/// past a few waves the optimum stops moving, so one cache serves every problem size.
+long waves_octave(long blocks);
 
 /// Tune `launch_one` over `space` then run the winning config on `stream`.
 /// For additive kernels (whose re-runs corrupt their output), pass the output

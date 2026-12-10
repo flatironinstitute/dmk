@@ -1,5 +1,7 @@
 #pragma once
 
+#include <dmk/cuda/helpers.hpp>
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -88,6 +90,10 @@ class JsonTuningCache {
 };
 
 std::filesystem::path default_tuning_cache_path();
+/// Contents of a tuning cache file, empty if it cannot be read.
+std::string read_tuning_cache(const std::filesystem::path &path);
+/// Serve lookups on `path` from `contents` rather than the file; only a `writer` appends new results to it.
+void preload_tuning_cache(const std::filesystem::path &path, const std::string &contents, bool writer);
 std::string current_cuda_device_key();
 bool env_flag_enabled(const char *name);
 std::vector<TuningParams> expand_grid(const std::vector<TuningParameter> &space);
@@ -147,10 +153,8 @@ class AutotuneDeviceRangeSnapshot {
     Real *data_ = nullptr;
 
     void release() noexcept {
-        if (data_ != nullptr) {
-            cudaFree(data_);
-            data_ = nullptr;
-        }
+        cuda_helpers::pool_free(data_);
+        data_ = nullptr;
     }
 };
 
@@ -175,19 +179,10 @@ AutotuneDeviceRangeSnapshots<Real> make_device_range_snapshots(std::vector<std::
     snapshots.reserve(ranges.size());
 
     for (const auto &[base, offset] : ranges) {
-        void *raw = nullptr;
-        check_cuda(cudaMalloc(&raw, count * sizeof(Real)), "make_device_range_snapshots cudaMalloc");
-
-        Real *saved = static_cast<Real *>(raw);
-        try {
-            check_cuda(cudaMemcpyAsync(saved, base + offset, count * sizeof(Real), cudaMemcpyDeviceToDevice, stream),
-                       "make_device_range_snapshots cudaMemcpyAsync");
-        } catch (...) {
-            cudaFree(saved);
-            throw;
-        }
-
-        snapshots.emplace_back(base, offset, count, saved);
+        Real *saved = static_cast<Real *>(cuda_helpers::pool_alloc(count * sizeof(Real), stream));
+        snapshots.emplace_back(base, offset, count, saved); // owns it from here, so a failed copy still frees it
+        check_cuda(cudaMemcpyAsync(saved, base + offset, count * sizeof(Real), cudaMemcpyDeviceToDevice, stream),
+                   "make_device_range_snapshots cudaMemcpyAsync");
     }
 
     check_cuda(cudaStreamSynchronize(stream), "make_device_range_snapshots sync");

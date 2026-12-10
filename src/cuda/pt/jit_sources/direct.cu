@@ -10,516 +10,7 @@
 // per-source normals).
 
 #include <dmk/cuda/direct_kernelargs.hpp>
-
-// Evaluator contract: operator() returns false for a pair outside the near-field annulus
-// and leaves `u` untouched, so the caller skips the accumulate entirely. thresh2 > 0, so
-// being in range already implies R2 > 0 and rsqrt needs no guard of its own.
-
-// rsqrtf() is already the approximate SFU instruction, but ptxas wraps it in a denormal
-// guard -- compare against FLT_MIN, scale by 2^24, MUFU.RSQ, scale back -- because it cannot
-// prove the argument is normal. Squared distances here sit above thresh2 = 1e-30, so take
-// the bare instruction: identical bits for any normal input, five instructions down to one.
-// fp64 keeps the library call, since rsqrt.approx.f64 only carries fp32-level accuracy.
-__device__ __forceinline__ float dmk_rsqrt(float x) {
-    float y;
-    asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
-    return y;
-}
-
-__device__ __forceinline__ double dmk_rsqrt(double x) { return rsqrt(x); }
-
-template <typename Coeffs, int I>
-__device__ __forceinline__ Real horner_recurse(Real x, Real acc) {
-    if constexpr (I == 0) {
-        return acc;
-    } else {
-        return horner_recurse<Coeffs, I - 1>(x, acc * x + Real{Coeffs::at(I - 1)});
-    }
-}
-
-template <typename Coeffs>
-__device__ __forceinline__ Real horner_const(Real x) {
-    static_assert(Coeffs::size > 0, "empty coefficient pack");
-    return horner_recurse<Coeffs, Coeffs::size - 1>(x, Real{Coeffs::at(Coeffs::size - 1)});
-}
-
-template <typename Coeffs, int I>
-__device__ __forceinline__ void horner_vd_recurse(Real x, Real &value, Real &deriv) {
-    if constexpr (I == Coeffs::size - 1) {
-        value = Real{Coeffs::at(I)};
-        deriv = Real{0};
-    } else {
-        horner_vd_recurse<Coeffs, I + 1>(x, value, deriv);
-        deriv = deriv * x + value;
-        value = value * x + Real{Coeffs::at(I)};
-    }
-}
-
-template <typename Coeffs>
-__device__ __forceinline__ void horner_val_deriv(Real x, Real &value, Real &deriv) {
-    static_assert(Coeffs::size > 0, "empty coefficient pack");
-    horner_vd_recurse<Coeffs, 0>(x, value, deriv);
-}
-
-// Each step consumes the previous iteration's deriv/value, so the assignment
-// order is load-bearing.
-template <typename Coeffs, int I>
-__device__ __forceinline__ void horner_vd2_recurse(Real x, Real &value, Real &deriv, Real &deriv2) {
-    if constexpr (I == Coeffs::size - 1) {
-        value = Real{Coeffs::at(I)};
-        deriv = Real{0};
-        deriv2 = Real{0};
-    } else {
-        horner_vd2_recurse<Coeffs, I + 1>(x, value, deriv, deriv2);
-        deriv2 = deriv2 * x + (deriv + deriv);
-        deriv = deriv * x + value;
-        value = value * x + Real{Coeffs::at(I)};
-    }
-}
-
-template <typename Coeffs>
-__device__ __forceinline__ void horner_val_deriv2(Real x, Real &value, Real &deriv, Real &deriv2) {
-    static_assert(Coeffs::size > 0, "empty coefficient pack");
-    horner_vd2_recurse<Coeffs, 0>(x, value, deriv, deriv2);
-}
-
-template <typename Coeffs, int EVAL_LEVEL>
-struct LaplacePolyEvaluator2DCuda {
-    static constexpr int SPATIAL_DIM = 2;
-    static constexpr int KERNEL_INPUT_DIM = 1;
-    static constexpr int KERNEL_OUTPUT_DIM = EVAL_LEVEL == 1 ? 1 : SPATIAL_DIM + 1;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[1][KERNEL_OUTPUT_DIM], const Real (&dX)[2]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        const Real R2sc = R2 * (Real{0.5} * rsc);
-        const Real xmapped = rsc * R2 + cen;
-        if constexpr (KERNEL_OUTPUT_DIM == 1) {
-            u[0][0] = Real{0.5} * log(R2sc) + horner_const<Coeffs>(xmapped);
-        } else {
-            Real P, dP;
-            horner_val_deriv<Coeffs>(xmapped, P, dP);
-            u[0][0] = Real{0.5} * log(R2sc) + P;
-            const Real Rinv = dmk_rsqrt(R2);
-            const Real df_dR2 = Real{0.5} * (Rinv * Rinv) + rsc * dP;
-#pragma unroll
-            for (int i = 0; i < 2; ++i)
-                u[0][1 + i] = Real{2} * dX[i] * df_dR2;
-        }
-        return true;
-    }
-};
-
-template <typename Coeffs, int EVAL_LEVEL>
-struct LaplacePolyEvaluator3DCuda {
-    static constexpr int SPATIAL_DIM = 3;
-    static constexpr int KERNEL_INPUT_DIM = 1;
-    static constexpr int KERNEL_OUTPUT_DIM = EVAL_LEVEL == 1 ? 1 : SPATIAL_DIM + 1;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[1][KERNEL_OUTPUT_DIM], const Real (&dX)[3]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-        const bool in_range = CHECK_MIN ? ((R2 > thresh2) && (R2 < d2max)) : (R2 < d2max);
-        if constexpr (KERNEL_OUTPUT_DIM == 1) {
-            const Real Rinv = dmk_rsqrt(R2);
-            const Real xmapped = (R2 * Rinv + cen) * rsc;
-            u[0][0] = in_range ? horner_const<Coeffs>(xmapped) * Rinv : Real{0};
-            return true;
-        } else {
-            if (!in_range)
-                return false;
-            const Real Rinv = dmk_rsqrt(R2);
-            const Real xmapped = (R2 * Rinv + cen) * rsc;
-            Real P, dP;
-            horner_val_deriv<Coeffs>(xmapped, P, dP);
-            u[0][0] = P * Rinv;
-            const Real df_dR2 = Rinv * Rinv * (dP * rsc - P * Rinv);
-#pragma unroll
-            for (int i = 0; i < 3; ++i)
-                u[0][1 + i] = dX[i] * df_dR2;
-            return true;
-        }
-    }
-};
-
-template <typename Coeffs, int EVAL_LEVEL>
-struct SqrtLaplacePolyEvaluator2DCuda {
-    static constexpr int SPATIAL_DIM = 2;
-    static constexpr int KERNEL_INPUT_DIM = 1;
-    static constexpr int KERNEL_OUTPUT_DIM = EVAL_LEVEL == 1 ? 1 : SPATIAL_DIM + 1;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[1][KERNEL_OUTPUT_DIM], const Real (&dX)[2]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        const Real Rinv = dmk_rsqrt(R2);
-        const Real xmapped = (R2 * Rinv + cen) * rsc;
-        if constexpr (KERNEL_OUTPUT_DIM == 1) {
-            u[0][0] = horner_const<Coeffs>(xmapped) * Rinv;
-        } else {
-            Real P, dP;
-            horner_val_deriv<Coeffs>(xmapped, P, dP);
-            u[0][0] = P * Rinv;
-            const Real df = Rinv * Rinv * (dP * rsc - P * Rinv);
-#pragma unroll
-            for (int i = 0; i < 2; ++i)
-                u[0][1 + i] = dX[i] * df;
-        }
-        return true;
-    }
-};
-
-template <typename Coeffs, int EVAL_LEVEL>
-struct SqrtLaplacePolyEvaluator3DCuda {
-    static constexpr int SPATIAL_DIM = 3;
-    static constexpr int KERNEL_INPUT_DIM = 1;
-    static constexpr int KERNEL_OUTPUT_DIM = EVAL_LEVEL == 1 ? 1 : SPATIAL_DIM + 1;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[1][KERNEL_OUTPUT_DIM], const Real (&dX)[3]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        // rsqrt-then-square, not 1/R2: nvrtc defaults to -prec-div=true, so a literal
-        // division expands to a full IEEE sequence.
-        const Real Rinv = dmk_rsqrt(R2);
-        const Real R2inv = Rinv * Rinv;
-        const Real xmapped = rsc * R2 + cen;
-        if constexpr (KERNEL_OUTPUT_DIM == 1) {
-            u[0][0] = R2inv * horner_const<Coeffs>(xmapped);
-        } else {
-            Real P, dP;
-            horner_val_deriv<Coeffs>(xmapped, P, dP);
-            u[0][0] = R2inv * P;
-            const Real df = Real{2} * R2inv * (dP * rsc - P * R2inv);
-#pragma unroll
-            for (int i = 0; i < 3; ++i)
-                u[0][1 + i] = dX[i] * df;
-        }
-        return true;
-    }
-};
-
-// exp(-lambda*r) is folded into the fit, so there is no runtime exp. Differs from
-// Laplace 3D only in the argument mapping: cen is -1 here.
-template <typename Coeffs, int EVAL_LEVEL>
-struct YukawaPolyEvaluator3DCuda {
-    static constexpr int SPATIAL_DIM = 3;
-    static constexpr int KERNEL_INPUT_DIM = 1;
-    static constexpr int KERNEL_OUTPUT_DIM = EVAL_LEVEL == 1 ? 1 : SPATIAL_DIM + 1;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[1][KERNEL_OUTPUT_DIM], const Real (&dX)[3]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        const Real Rinv = dmk_rsqrt(R2);
-        const Real xmapped = fma(R2 * Rinv, rsc, cen);
-        if constexpr (KERNEL_OUTPUT_DIM == 1) {
-            u[0][0] = horner_const<Coeffs>(xmapped) * Rinv;
-        } else {
-            Real P, dP;
-            horner_val_deriv<Coeffs>(xmapped, P, dP);
-            u[0][0] = P * Rinv;
-            const Real df_dR2 = Rinv * Rinv * (dP * rsc - P * Rinv);
-#pragma unroll
-            for (int i = 0; i < 3; ++i)
-                u[0][1 + i] = dX[i] * df_dR2;
-        }
-        return true;
-    }
-};
-
-// Packs cover levels [LEVEL0, LEVEL0 + sizeof...(Rest) + 1).
-template <int EVAL_LEVEL, int LEVEL0, typename C0, typename... Rest>
-struct YukawaLevelsCuda {
-    using First = YukawaPolyEvaluator3DCuda<C0, EVAL_LEVEL>;
-    static constexpr int SPATIAL_DIM = First::SPATIAL_DIM;
-    static constexpr int KERNEL_INPUT_DIM = First::KERNEL_INPUT_DIM;
-    static constexpr int KERNEL_OUTPUT_DIM = First::KERNEL_OUTPUT_DIM;
-    static constexpr int NORMAL_DIM = First::NORMAL_DIM;
-    static constexpr Real scale_factor = First::scale_factor;
-};
-
-// u[k][j] is the response of output j to dipole strength component k.
-template <typename Coeffs, int EVAL_LEVEL>
-struct LaplaceDipolePolyEvaluator3DCuda {
-    static constexpr int SPATIAL_DIM = 3;
-    static constexpr int KERNEL_INPUT_DIM = 3;
-    static constexpr int KERNEL_OUTPUT_DIM = EVAL_LEVEL == 1 ? 1 : SPATIAL_DIM + 1;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[3][KERNEL_OUTPUT_DIM], const Real (&dX)[3]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        const Real Rinv = dmk_rsqrt(R2);
-        const Real Rinv2 = Rinv * Rinv;
-        const Real Rinv3 = Rinv2 * Rinv;
-        const Real xmapped = (R2 * Rinv + cen) * rsc;
-        if constexpr (KERNEL_OUTPUT_DIM == 1) {
-            Real P, dP;
-            horner_val_deriv<Coeffs>(xmapped, P, dP);
-            const Real F = P * Rinv3 - dP * rsc * Rinv2;
-#pragma unroll
-            for (int k = 0; k < 3; ++k)
-                u[k][0] = dX[k] * F;
-        } else {
-            Real P, dP, ddP;
-            horner_val_deriv2<Coeffs>(xmapped, P, dP, ddP);
-            const Real Rinv4 = Rinv2 * Rinv2;
-            const Real Rinv5 = Rinv4 * Rinv;
-            const Real F = P * Rinv3 - dP * rsc * Rinv2;
-            const Real F_over_R = Real{3} * dP * rsc * Rinv4 - Real{3} * P * Rinv5 - ddP * rsc * rsc * Rinv3;
-#pragma unroll
-            for (int k = 0; k < 3; ++k) {
-                u[k][0] = dX[k] * F;
-#pragma unroll
-                for (int i = 0; i < 3; ++i)
-                    u[k][1 + i] = dX[k] * dX[i] * F_over_R + (i == k ? F : Real{0});
-            }
-        }
-        return true;
-    }
-};
-
-template <typename CoeffsDiag, typename CoeffsOffdiag>
-struct StokesletPolyEvaluator3DCuda {
-    static constexpr int SPATIAL_DIM = 3;
-    static constexpr int KERNEL_INPUT_DIM = 3;
-    static constexpr int KERNEL_OUTPUT_DIM = 3;
-    static constexpr int NORMAL_DIM = 0;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[3][3], const Real (&dX)[3]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        const Real Rinv = dmk_rsqrt(R2);
-        const Real Rinv3 = Rinv * Rinv * Rinv;
-        const Real xmapped = (R2 * Rinv + cen) * rsc;
-        const Real fdiag = horner_const<CoeffsDiag>(xmapped) * Rinv;
-        const Real foffd = horner_const<CoeffsOffdiag>(xmapped) * Rinv3;
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) {
-                Real val = foffd * dX[j] * dX[i];
-                if (i == j)
-                    val += fdiag;
-                u[i][j] = val;
-            }
-        return true;
-    }
-};
-
-template <typename CoeffsDiag, typename CoeffsOffdiag>
-struct StressletPolyEvaluator3DCuda {
-    static constexpr int SPATIAL_DIM = 3;
-    static constexpr int KERNEL_INPUT_DIM = 3;
-    static constexpr int KERNEL_OUTPUT_DIM = 3;
-    static constexpr int NORMAL_DIM = 3;
-    static constexpr Real scale_factor = Real{1};
-
-    Real thresh2;
-    Real d2max;
-    Real rsc;
-    Real cen;
-
-    template <bool CHECK_MIN>
-    __device__ inline bool operator()(Real (&u)[3][3], const Real (&dX)[3], const Real (&ns)[3]) const {
-        const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-        if constexpr (CHECK_MIN) {
-            if (!((R2 > thresh2) && (R2 < d2max)))
-                return false;
-        } else {
-            if (!(R2 < d2max))
-                return false;
-        }
-        const Real Rinv = dmk_rsqrt(R2);
-        const Real Rinv3 = Rinv * Rinv * Rinv;
-        const Real Rinv5 = Rinv3 * Rinv * Rinv;
-        const Real xmapped = (R2 * Rinv + cen) * rsc;
-        const Real Fdiag = -horner_const<CoeffsDiag>(xmapped) * Rinv3;
-        const Real Foffd = Real{6} * horner_const<CoeffsOffdiag>(xmapped) * Rinv5;
-        const Real rdotn = dX[0] * ns[0] + dX[1] * ns[1] + dX[2] * ns[2];
-        const Real Fdiag_rdotn = Fdiag * rdotn;
-        for (int j = 0; j < 3; ++j) {
-            const Real foffd_rj_rdotn = Foffd * dX[j] * rdotn;
-            const Real fdiag_nj = Fdiag * ns[j];
-            const Real fdiag_rj = Fdiag * dX[j];
-            for (int i = 0; i < 3; ++i) {
-                Real val = foffd_rj_rdotn * dX[i] + fdiag_nj * dX[i] + fdiag_rj * ns[i];
-                if (i == j)
-                    val += Fdiag_rdotn;
-                u[j][i] = val;
-            }
-        }
-        return true;
-    }
-};
-
-// CHECK_MIN gates the lower cutoff. Only the self box can hold a source coincident with a
-// target, so elsewhere `R2 > thresh2` is dead; it must be compile-time, since zeroing a
-// runtime thresh2 would still leave the compare. Under PBC a wrapped entry names trg_box too
-// but with the coincidence shifted a whole period away, so the gate stays conservative.
-template <bool CHECK_MIN, typename Eval>
-__device__ __forceinline__ void direct_eval_accumulate(const Eval &evaluator, Real (&vt)[Eval::KERNEL_OUTPUT_DIM],
-                                                        const Real (&dX)[Eval::SPATIAL_DIM],
-                                                        const Real (&vs)[Eval::KERNEL_INPUT_DIM]) {
-    Real U[Eval::KERNEL_INPUT_DIM][Eval::KERNEL_OUTPUT_DIM];
-    if (!evaluator.template operator()<CHECK_MIN>(U, dX))
-        return;
-
-#pragma unroll
-    for (int k0 = 0; k0 < Eval::KERNEL_INPUT_DIM; ++k0) {
-#pragma unroll
-        for (int k1 = 0; k1 < Eval::KERNEL_OUTPUT_DIM; ++k1) {
-            vt[k1] += U[k0][k1] * vs[k0];
-        }
-    }
-}
-
-template <bool CHECK_MIN, typename CoeffsDiag, typename CoeffsOffdiag>
-__device__ __forceinline__ void
-direct_eval_accumulate(const StokesletPolyEvaluator3DCuda<CoeffsDiag, CoeffsOffdiag> &evaluator, Real (&vt)[3],
-                       const Real (&dX)[3], const Real (&vs)[3]) {
-    const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-    if constexpr (CHECK_MIN) {
-        if (!((R2 > evaluator.thresh2) && (R2 < evaluator.d2max)))
-            return;
-    } else {
-        if (!(R2 < evaluator.d2max))
-            return;
-    }
-
-    const Real Rinv = dmk_rsqrt(R2);
-    const Real Rinv3 = Rinv * Rinv * Rinv;
-    const Real xmapped = (R2 * Rinv + evaluator.cen) * evaluator.rsc;
-    const Real fdiag = horner_const<CoeffsDiag>(xmapped) * Rinv;
-    const Real foffd = horner_const<CoeffsOffdiag>(xmapped) * Rinv3;
-    const Real rdotv = dX[0] * vs[0] + dX[1] * vs[1] + dX[2] * vs[2];
-    const Real off = foffd * rdotv;
-
-#pragma unroll
-    for (int i = 0; i < 3; ++i) {
-        vt[i] = fma(fdiag, vs[i], vt[i]);
-        vt[i] = fma(off, dX[i], vt[i]);
-    }
-}
-
-template <bool CHECK_MIN, typename CoeffsDiag, typename CoeffsOffdiag>
-__device__ __forceinline__ void
-direct_eval_accumulate(const StressletPolyEvaluator3DCuda<CoeffsDiag, CoeffsOffdiag> &evaluator, Real (&vt)[3],
-                       const Real (&dX)[3], const Real (&vs)[3], const Real (&ns)[3]) {
-    const Real R2 = dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2];
-    if constexpr (CHECK_MIN) {
-        if (!((R2 > evaluator.thresh2) && (R2 < evaluator.d2max)))
-            return;
-    } else {
-        if (!(R2 < evaluator.d2max))
-            return;
-    }
-
-    const Real Rinv = dmk_rsqrt(R2);
-    const Real Rinv3 = Rinv * Rinv * Rinv;
-    const Real Rinv5 = Rinv3 * Rinv * Rinv;
-    const Real xmapped = (R2 * Rinv + evaluator.cen) * evaluator.rsc;
-    const Real Fdiag = -horner_const<CoeffsDiag>(xmapped) * Rinv3;
-    const Real Foffd = Real{6} * horner_const<CoeffsOffdiag>(xmapped) * Rinv5;
-    const Real rdotn = dX[0] * ns[0] + dX[1] * ns[1] + dX[2] * ns[2];
-    const Real rdotv = dX[0] * vs[0] + dX[1] * vs[1] + dX[2] * vs[2];
-    const Real ndotv = ns[0] * vs[0] + ns[1] * vs[1] + ns[2] * vs[2];
-    const Real r_scale = Foffd * rdotn * rdotv + Fdiag * ndotv;
-    const Real n_scale = Fdiag * rdotv;
-    const Real v_scale = Fdiag * rdotn;
-
-#pragma unroll
-    for (int i = 0; i < 3; ++i) {
-        vt[i] = fma(r_scale, dX[i], vt[i]);
-        vt[i] = fma(n_scale, ns[i], vt[i]);
-        vt[i] = fma(v_scale, vs[i], vt[i]);
-    }
-}
+#include <dmk/cuda/poly_evaluators_device.hpp>
 
 template <int EVAL_LEVEL, int I, typename C0, typename... Rest, typename F>
 __device__ __forceinline__ void bind_yukawa_level(int idx, Real thresh2, Real d2max, Real rsc, Real cen, F &&f) {
@@ -552,6 +43,11 @@ struct LevelBinder {
         else
             f(Eval{thresh2, d2max, rsc, cen}, BoolTag<false>{});
     }
+
+    template <typename F>
+    __device__ __forceinline__ static void bind_plain(int, Real thresh2, Real d2max, Real rsc, Real cen, F &&f) {
+        f(Eval{thresh2, d2max, rsc, cen});
+    }
 };
 
 template <int EVAL_LEVEL, int LEVEL0, typename C0, typename... Rest>
@@ -567,6 +63,11 @@ struct LevelBinder<YukawaLevelsCuda<EVAL_LEVEL, LEVEL0, C0, Rest...>> {
             bind_yukawa_level<EVAL_LEVEL, 0, C0, Rest...>(
                 level - LEVEL0, thresh2, d2max, rsc, cen,
                 [&](const auto &evaluator) { f(evaluator, BoolTag<false>{}); });
+    }
+
+    template <typename F>
+    __device__ __forceinline__ static void bind_plain(int level, Real thresh2, Real d2max, Real rsc, Real cen, F &&f) {
+        bind_yukawa_level<EVAL_LEVEL, 0, C0, Rest...>(level - LEVEL0, thresh2, d2max, rsc, cen, (F &&)f);
     }
 };
 
@@ -600,6 +101,104 @@ struct alignas(16) CullVec {
     Real v[16 / sizeof(Real)];
 };
 
+// Newton's third law (N3L != 0). A pair of owned boxes is evaluated once, by the
+// lower-numbered box, which also adds each pair's reaction onto the other box's sources.
+// Summing a broadcast source's reaction across the warp costs about as much as evaluating
+// the pair twice, so instead each lane carries a different source: a warp stages its cull
+// survivors from every such box, 32 at a time, and lane l pairs its target with source
+// (l + k) % 32 at step k, handing that source's running reaction one lane down per step.
+// Only for single-charge, normal-free kernels, whose reaction is the pair's own output
+// with the gradient negated.
+//
+// The rotation, and pairing a warp's targets with 32 gathered nearby sources, follow
+// OpenMM's GPU nonbonded kernel: P. Eastman and V. S. Pande, "Efficient nonbonded
+// interactions for molecular dynamics on a graphics processing unit", J. Comput. Chem.
+// 31(6):1268-1272 (2010), doi:10.1002/jcc.21413.
+
+// Adds one lane's output; a single 16-byte RED where the hardware has one.
+template <int N>
+__device__ __forceinline__ void n3l_add(Real *dst, const Real (&v)[N]) {
+#if __CUDA_ARCH__ >= 900
+    if constexpr (sizeof(Real) == 4 && N == 4) {
+        atomicAdd(reinterpret_cast<float4 *>(dst), make_float4(v[0], v[1], v[2], v[3]));
+        return;
+    }
+#endif
+#pragma unroll
+    for (int k = 0; k < N; ++k)
+        atomicAdd(dst + k, v[k]);
+}
+
+// One batch over the n <= 32 survivors staged in slots [0, n). They are duplicated into
+// [32, 64) so step k reads slot lane + k at a fixed offset; after 32 steps each lane holds
+// the total reaction on the source in its own slot.
+template <int VPS_PAD, typename E>
+__device__ __forceinline__ void n3l_batch(const E &evaluator, Real *stg, const long *stg_out, int n,
+                                          const Real (&xt)[E::SPATIAL_DIM], Real qt, Real (&vt)[E::KERNEL_OUTPUT_DIM],
+                                          Real *pot) {
+    constexpr int SD = E::SPATIAL_DIM;
+    constexpr int KOD = E::KERNEL_OUTPUT_DIM;
+    constexpr int VEC_N = 16 / sizeof(Real);
+    const int lane = threadIdx.x & 31;
+
+    alignas(16) Real d[VPS_PAD];
+    if (lane < n) {
+#pragma unroll
+        for (int v = 0; v < VPS_PAD / VEC_N; ++v)
+            *reinterpret_cast<CullVec *>(&d[v * VEC_N]) =
+                *reinterpret_cast<const CullVec *>(stg + lane * VPS_PAD + v * VEC_N);
+    } else {
+        // Opposite to an idle lane's target, so the two never meet.
+#pragma unroll
+        for (int k = 0; k < VPS_PAD; ++k)
+            d[k] = k < SD ? -kCullFar : Real{0};
+    }
+    const long out = lane < n ? stg_out[lane] : -1;
+#pragma unroll
+    for (int v = 0; v < VPS_PAD / VEC_N; ++v) {
+        *reinterpret_cast<CullVec *>(stg + lane * VPS_PAD + v * VEC_N) =
+            *reinterpret_cast<const CullVec *>(&d[v * VEC_N]);
+        *reinterpret_cast<CullVec *>(stg + (lane + 32) * VPS_PAD + v * VEC_N) =
+            *reinterpret_cast<const CullVec *>(&d[v * VEC_N]);
+    }
+    __syncwarp();
+
+    Real j[KOD] = {};
+    const int next = (lane + 1) & 31;
+#pragma unroll EVAL_UNROLL
+    for (int k = 0; k < 32; ++k) {
+        alignas(16) Real s[VPS_PAD];
+#pragma unroll
+        for (int v = 0; v < VPS_PAD / VEC_N; ++v)
+            *reinterpret_cast<CullVec *>(&s[v * VEC_N]) =
+                *reinterpret_cast<const CullVec *>(stg + (lane + k) * VPS_PAD + v * VEC_N);
+        Real dX[SD];
+#pragma unroll
+        for (int i = 0; i < SD; ++i)
+            dX[i] = xt[i] - s[i];
+        Real U[1][KOD];
+        if (evaluator.template operator()<false>(U, dX)) {
+#pragma unroll
+            for (int c = 0; c < KOD; ++c)
+                vt[c] += U[0][c] * s[SD];
+            j[0] += U[0][0] * qt;
+#pragma unroll
+            for (int c = 1; c < KOD; ++c)
+                j[c] -= U[0][c] * qt;
+        }
+#pragma unroll
+        for (int c = 0; c < KOD; ++c)
+            j[c] = __shfl_sync(kFullWarp, j[c], next);
+    }
+    if (out >= 0) {
+#pragma unroll
+        for (int c = 0; c < KOD; ++c)
+            j[c] *= E::scale_factor;
+        n3l_add(pot + out, j);
+    }
+    __syncwarp();
+}
+
 template <typename Eval, int TILE, int TARGETS, int PREFILTER, int CULL_TILE>
 __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real> a) {
     static_assert(TARGETS > 0, "TARGETS_PER_THREAD must be positive");
@@ -623,6 +222,11 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     constexpr int VEC_N = 16 / sizeof(Real);
     constexpr int VPS_PAD = ((VPS + VEC_N - 1) / VEC_N) * VEC_N;
 
+    static_assert(!N3L || (PREFILTER == 3 && NSG == 1 && TARGETS == 1 && STAGE_SRC == 0 && !PERIODIC &&
+                           KERNEL_INPUT_DIM == 1 && NORMAL_DIM == 0),
+                  "N3L needs the warp-wide data-compacting cull, one unstaged, non-periodic target per lane, "
+                  "and a single-charge kernel");
+
     extern __shared__ __align__(16) unsigned char smem_raw[];
     Real *smem = reinterpret_cast<Real *>(smem_raw);
 
@@ -631,9 +235,17 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     // prove alignment of a dynamically offset pointer.
     Real *s_cull_dat = nullptr;
     int *s_cull_idx = nullptr;
+    [[maybe_unused]] Real *n3l_dat = nullptr;
+    [[maybe_unused]] long *n3l_out = nullptr;
     if constexpr (PREFILTER == 3) {
         s_cull_dat = smem;
         smem += (blockDim.x / 32) * NSG * 32 * VPS_PAD;
+        if constexpr (N3L) {
+            n3l_dat = smem + (threadIdx.x >> 5) * 64 * VPS_PAD;
+            smem += (blockDim.x / 32) * 64 * VPS_PAD;
+            n3l_out = reinterpret_cast<long *>(smem) + (threadIdx.x >> 5) * 32;
+            smem += (blockDim.x / 32) * 32 * sizeof(long) / sizeof(Real);
+        }
     } else if constexpr (PREFILTER != 0) {
         s_cull_idx = reinterpret_cast<int *>(smem);
         smem += ((blockDim.x / 32) * NSG * 32 * sizeof(int) + sizeof(Real) - 1) / sizeof(Real);
@@ -676,7 +288,12 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     const int warp = threadIdx.x >> 5;
     const int cull_group = lane / CULL_TILE;
 
-    const int trg_box_idx = blockIdx.x;
+    // Each group of BLOCK_SIZE / BOXES_PER_BLOCK threads (whole warps) takes its own target box,
+    // so small boxes do not idle most of a block. Only warp collectives sync, so groups never wait.
+    static_assert(BOXES_PER_BLOCK == 1 || !STAGE, "several boxes per block need the unstaged path");
+    const int group_size = blockDim.x / BOXES_PER_BLOCK;
+    const int gtid = threadIdx.x % group_size;
+    const int trg_box_idx = blockIdx.x * BOXES_PER_BLOCK + threadIdx.x / group_size;
     if (trg_box_idx >= a.n_work) {
         return;
     }
@@ -693,11 +310,11 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
     const Real *__restrict__ r_targets = a.r_target_flat + a.r_target_offsets[trg_box];
     Real *__restrict__ pot_targets = a.pot_flat + a.pot_offsets[trg_box];
 
-    const int target_stride = blockDim.x * TARGETS;
+    const int target_stride = group_size * TARGETS;
     const int n_target_rounds = (n_targets + target_stride - 1) / target_stride;
 
     for (int tr = 0; tr < n_target_rounds; ++tr) {
-        const int t_base = tr * target_stride + threadIdx.x;
+        const int t_base = tr * target_stride + gtid;
 
         bool active_target[TARGETS];
         int target_idx[TARGETS];
@@ -706,7 +323,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 
 #pragma unroll
         for (int q = 0; q < TARGETS; ++q) {
-            const int t = t_base + q * blockDim.x;
+            const int t = t_base + q * group_size;
             const bool active = t < n_targets;
             active_target[q] = active;
             target_idx[q] = t;
@@ -717,14 +334,21 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
                     xt[q][k] = r_targets[t * SPATIAL_DIM + k];
                 }
             } else {
-                // The AABB reduce reads every lane's xt, so it must not be garbage.
+                // The AABB reduce reads every lane's xt, so it must not be garbage. Under N3L an
+                // idle lane still evaluates pairs, so its target must be out of everyone's range.
                 if constexpr (PREFILTER != 0) {
 #pragma unroll
                     for (int k = 0; k < SPATIAL_DIM; ++k) {
-                        xt[q][k] = Real{0};
+                        xt[q][k] = N3L ? kCullFar : Real{0};
                     }
                 }
             }
+        }
+
+        [[maybe_unused]] Real qt = Real{0};
+        if constexpr (N3L) {
+            if (active_target[0])
+                qt = a.charge_flat[a.charge_offsets[trg_box] + target_idx[0]];
         }
 
         Real vt[TARGETS][KERNEL_OUTPUT_DIM];
@@ -768,14 +392,41 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
             __syncwarp();
         }
 
-        for (int li = 0; li < n_list1; ++li) {
-            const int src_box = a.list1_flat[trg_box * a.nlist1_stride + li];
+        // N3L survivors staged but not yet evaluated, and the level they were culled at. A
+        // batch holds one level, and the extra final iteration evaluates what is left.
+        [[maybe_unused]] int n_pend = 0;
+        [[maybe_unused]] int pend_level = 0;
+        for (int li = 0; li < n_list1 + N3L; ++li) {
+            const bool last = N3L && li == n_list1;
+            const int src_box = last ? trg_box : a.list1_flat[trg_box * a.nlist1_stride + li];
 
             int src_level = a.box_levels[src_box];
             if (a.ifpwexp[src_box] && src_box == trg_box) {
                 src_level = src_level + 1;
             } else if (src_level < trg_level) {
                 src_level = trg_level;
+            }
+
+            // Under the src pass target_counts holds owned sources, so it marks the boxes that
+            // have a block of their own; ghosts stay one-sided.
+            [[maybe_unused]] bool fwd = false;
+            if constexpr (N3L) {
+                const bool owned = !last && a.target_counts[src_box] > 0;
+                if (owned && src_box < trg_box)
+                    continue;
+                fwd = owned && src_box > trg_box;
+                if (n_pend > 0 && (last || (fwd && src_level != pend_level))) {
+                    LevelBinder<Eval>::bind_plain(
+                        pend_level, a.thresh2, a.direct_d2max[pend_level], a.direct_rsc[pend_level],
+                        a.direct_cen[pend_level], [&](const auto &evaluator) {
+                            n3l_batch<VPS_PAD>(evaluator, n3l_dat, n3l_out, n_pend, xt[0], qt, vt[0], a.pot_flat);
+                        });
+                    n_pend = 0;
+                }
+                if (last)
+                    break;
+                if (fwd)
+                    pend_level = src_level;
             }
 
             const int n_src = a.src_counts[src_box];
@@ -930,6 +581,47 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 #pragma unroll
                                     for (int k = VPS; k < CULL_SRC_N; ++k)
                                         cull_src[k] = Real{0};
+                                }
+                            }
+
+                            if constexpr (N3L && !check_min.value) {
+                                if (fwd) {
+                                    // The in_tile load above can leave the warp split, and the
+                                    // batch's shuffles would then run in their divergent fallback.
+                                    __syncwarp();
+                                    const Real *box = s_cull_box + warp * 2 * SPATIAL_DIM;
+                                    Real d2 = Real{0};
+                                    if (in_tile) {
+#pragma unroll
+                                        for (int k = 0; k < SPATIAL_DIM; ++k) {
+                                            const Real gap =
+                                                cull_max(Real{0}, fabs(cull_src[k] - box[k]) - box[SPATIAL_DIM + k]);
+                                            d2 = fma(gap, gap, d2);
+                                        }
+                                    }
+                                    const bool keep = in_tile && (d2 < d2cull);
+                                    const unsigned m = __ballot_sync(kFullWarp, keep);
+                                    const int slot = n_pend + __popc(m & ((1u << lane) - 1));
+                                    const auto stage = [&](int sl) {
+#pragma unroll
+                                        for (int v = 0; v < VPS_PAD / VEC_N; ++v)
+                                            *reinterpret_cast<CullVec *>(n3l_dat + sl * VPS_PAD + v * VEC_N) =
+                                                *reinterpret_cast<const CullVec *>(&cull_src[v * VEC_N]);
+                                        n3l_out[sl] = a.pot_offsets[src_box] + long(s) * KERNEL_OUTPUT_DIM;
+                                    };
+                                    if (keep && slot < 32)
+                                        stage(slot);
+                                    n_pend += __popc(m);
+                                    __syncwarp();
+                                    if (n_pend >= 32) {
+                                        n3l_batch<VPS_PAD>(evaluator, n3l_dat, n3l_out, 32, xt[0], qt, vt[0],
+                                                           a.pot_flat);
+                                        if (keep && slot >= 32)
+                                            stage(slot - 32);
+                                        n_pend -= 32;
+                                        __syncwarp();
+                                    }
+                                    continue;
                                 }
                             }
 
@@ -1116,9 +808,17 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 #pragma unroll
         for (int q = 0; q < TARGETS; ++q) {
             if (active_target[q]) {
+                if constexpr (N3L) {
+                    // Other blocks add their reactions to these targets too.
 #pragma unroll
-                for (int k = 0; k < KERNEL_OUTPUT_DIM; ++k) {
-                    pot_targets[target_idx[q] * KERNEL_OUTPUT_DIM + k] = vt[q][k] * scale_factor;
+                    for (int k = 0; k < KERNEL_OUTPUT_DIM; ++k)
+                        vt[q][k] *= scale_factor;
+                    n3l_add(pot_targets + target_idx[q] * KERNEL_OUTPUT_DIM, vt[q]);
+                } else {
+#pragma unroll
+                    for (int k = 0; k < KERNEL_OUTPUT_DIM; ++k) {
+                        pot_targets[target_idx[q] * KERNEL_OUTPUT_DIM + k] = vt[q][k] * scale_factor;
+                    }
                 }
             }
         }
