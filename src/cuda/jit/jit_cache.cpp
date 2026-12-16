@@ -86,41 +86,8 @@ std::shared_ptr<JitKernel> JitCache::get_kernel_from_source(const JitKey &key, c
     // Unlocked so a tuning sweep can compile on every core. Two threads racing the same key
     // both compile; the emplace below keeps whichever finishes first.
     CompiledBinary bin = compiler_.compile(source, key.name + ".cu", key.device_arch, {}, name_expression);
-    CUmodule module = nullptr;
 
-    CUresult res = cuModuleLoadData(&module, static_cast<const void *>(bin.image.data()));
-
-    if (res != CUDA_SUCCESS) {
-        const char *name = nullptr;
-        const char *msg = nullptr;
-
-        cuGetErrorName(res, &name);
-        cuGetErrorString(res, &msg);
-
-        throw std::runtime_error(std::string("cuModuleLoadData failed: ") + (name ? name : "<unknown>") + ": " +
-                                 (msg ? msg : "<no message>"));
-    }
-
-    const std::string function_name = !bin.lowered_name.empty() ? bin.lowered_name : key.name;
-
-    CUfunction function = nullptr;
-
-    res = cuModuleGetFunction(&function, module, function_name.c_str());
-
-    if (res != CUDA_SUCCESS) {
-        cuModuleUnload(module);
-
-        const char *name = nullptr;
-        const char *msg = nullptr;
-
-        cuGetErrorName(res, &name);
-        cuGetErrorString(res, &msg);
-
-        throw std::runtime_error(std::string("cuModuleGetFunction failed for ") + key.name + ": " +
-                                 (name ? name : "<unknown>") + ": " + (msg ? msg : "<no message>"));
-    }
-
-    auto kernel = std::make_shared<JitKernel>(module, function);
+    auto kernel = std::make_shared<JitKernel>(bin, key.name);
 
     std::lock_guard<std::mutex> guard(mutex_);
     return cache_.emplace(cache_key, std::move(kernel)).first->second;

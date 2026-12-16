@@ -1,17 +1,41 @@
 #pragma once
+
+#ifdef DMK_GPU_BACKEND_HIP
+
+#include <hip/hip_runtime.h>
+
+namespace dmk::cuda::jit {
+    using Module = hipModule_t;
+    using Function = hipFunction_t;
+    using Stream = hipStream_t;
+}
+
+#else
+
 #include <cuda.h>
 #include <cuda_runtime.h>
+
+namespace dmk::cuda::jit {
+    using Module = CUmodule;
+    using Function = CUfunction;
+    using Stream = cudaStream_t;
+}
+
+
+#endif
+
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include "jit_types.hpp"
 
 namespace dmk::cuda::jit {
 
 class JitKernel {
   public:
     JitKernel() = default;
-    JitKernel(CUmodule module, CUfunction function) : module_(module), function_(function) {}
-
+    // JitKernel(Module module, Function function) : module_(module), function_(function) {}
+    JitKernel(const CompiledBinary &bin, const std::string &name);
     JitKernel(const JitKernel &) = delete;
     JitKernel &operator=(const JitKernel &) = delete;
 
@@ -29,37 +53,26 @@ class JitKernel {
         return *this;
     }
 
-    CUfunction function() const { return function_; }
+    Function function() const { return function_; }
 
     template <class... Args>
-    void launch(dim3 grid, dim3 block, size_t shared_bytes, cudaStream_t stream, Args &...args) const {
+    void launch(dim3 grid, dim3 block, size_t shared_bytes, Stream stream, Args &...args) const {
         if (!function_) {
             throw std::runtime_error("JitKernel::launch: function_ is nullptr!");
         }
 
         void *kernel_args[] = {const_cast<void *>(static_cast<const void *>(&args))...};
 
-        CUresult res = cuLaunchKernel(function_, grid.x, grid.y, grid.z, block.x, block.y, block.z,
-                                      static_cast<unsigned int>(shared_bytes), reinterpret_cast<CUstream>(stream),
-                                      kernel_args, nullptr);
-
-        if (res != CUDA_SUCCESS) {
-            const char *name = nullptr;
-            const char *msg = nullptr;
-
-            cuGetErrorName(res, &name);
-            cuGetErrorString(res, &msg);
-
-            throw std::runtime_error(std::string("cuLaunchKernel failed: ") + (name ? name : "<unknown>") + ": " +
-                                     (msg ? msg : "<no message>"));
-        }
+        launch_impl(grid, block, shared_bytes, stream, kernel_args);
     }
 
   private:
-    CUmodule module_ = nullptr;
-    CUfunction function_ = nullptr;
+    Module module_ = nullptr;
+    Function function_ = nullptr;
 
-    void unload();
+    void launch_impl(dim3 grid, dim3 block, size_t shared_bytes, Stream stream, void **kernel_args) const;
+
+    void unload() noexcept;
 };
 
 } // namespace dmk::cuda::jit

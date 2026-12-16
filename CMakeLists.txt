@@ -49,7 +49,7 @@ option(DMK_HAVE_MPI "Use MPI for parallelism" ON)
 
 option(DMK_HAVE_OPENMP "Use OpenMP for parallelism" ON)
 option(DMK_USE_JIT "Use JIT compilation where supported (requires LLVM)" OFF)
-option(DMK_GPU_OFFLOAD "Enable GPU offloading (HIP currently builds only the JIT compiler)" OFF)
+option(DMK_GPU_OFFLOAD "Enable GPU offloading (HIP currently builds the JIT compiler and kernel launcher)" OFF)
 set(DMK_GPU_BACKEND "CUDA" CACHE STRING "GPU backend")
 set_property(CACHE DMK_GPU_BACKEND PROPERTY STRINGS CUDA HIP)
 if (DMK_GPU_OFFLOAD AND NOT DMK_GPU_BACKEND MATCHES "^(CUDA|HIP)$")
@@ -163,6 +163,10 @@ if (DMK_GPU_OFFLOAD)
   )
   target_link_libraries(dmk_jit_compiler PRIVATE spdlog::spdlog_header_only)
 
+  # Keep module loading and launching separate from offline compilation.
+  add_library(dmk_jit_kernel OBJECT)
+  target_include_directories(dmk_jit_kernel PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
+
   if (DMK_BUILD_TESTS)
     add_executable(test_jit_compiler test/test_jit_compiler.cpp)
     target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler doctest::doctest)
@@ -170,14 +174,19 @@ if (DMK_GPU_OFFLOAD)
     add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
   endif()
 
-  # Until the HIP runtime is ported, build just the compiler and its logger.
-  # This keeps offline AMD compilation independent of CUDA and the solver.
+  # The cache, autotuner and solver still depend on CUDA.
   if (DMK_GPU_BACKEND STREQUAL "HIP")
-    message(STATUS "HIP backend: building only dmk_jit_compiler (no solver or runtime)")
+    message(STATUS "HIP backend: building the JIT compiler and kernel launcher only")
+    set(HIP_PLATFORM amd)
+    find_package(hip CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
     find_package(hiprtc CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
     target_sources(dmk_jit_compiler PRIVATE src/cuda/jit/jit_compiler_hiprtc.cpp src/logger.cpp)
     target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
     target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+
+    target_sources(dmk_jit_kernel PRIVATE src/cuda/jit/jit_kernel_hip.cpp)
+    target_compile_definitions(dmk_jit_kernel PUBLIC DMK_GPU_BACKEND_HIP)
+    target_link_libraries(dmk_jit_kernel PUBLIC hip::host)
     return()
   endif()
 endif()
@@ -223,6 +232,10 @@ if (DMK_GPU_OFFLOAD)
   target_sources(dmk_jit_compiler PRIVATE src/cuda/jit/jit_compiler_nvrtc.cpp)
   target_link_libraries(dmk_jit_compiler PUBLIC CUDA::nvrtc PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
   target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+
+  target_sources(dmk_jit_kernel PRIVATE src/cuda/jit/jit_kernel_cuda.cpp)
+  target_link_libraries(dmk_jit_kernel PUBLIC CUDA::cuda_driver CUDA::cudart)
+
   if (DMK_BUILD_TESTS)
     # The CUDA solver normally supplies the logger. Keep this test independent of the solver.
     target_sources(test_jit_compiler PRIVATE src/logger.cpp)
@@ -235,7 +248,6 @@ endif()
 set(DMK_JIT_RUNTIME_SOURCES
   src/cuda/jit/autotune.cpp
   src/cuda/jit/jit_cache.cpp
-  src/cuda/jit/jit_kernel.cpp
 )
 
 find_package(BLAS REQUIRED)
@@ -392,13 +404,15 @@ if (DMK_GPU_OFFLOAD)
     ${DMK_MPI_TARGET}
     nda::nda_c
     spdlog::spdlog_header_only
+    PRIVATE dmk_jit_kernel
   )
   target_compile_options(DMKOBJS_CUDA PUBLIC "${DMK_CXX_FLAGS}")
 endif()
 
 set(DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_BOOTSTRAP> $<TARGET_OBJECTS:DMKOBJS_AOT>)
 if (DMK_GPU_OFFLOAD)
-  list(APPEND DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_CUDA> $<TARGET_OBJECTS:dmk_jit_compiler>)
+  list(APPEND DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_CUDA>
+    $<TARGET_OBJECTS:dmk_jit_compiler> $<TARGET_OBJECTS:dmk_jit_kernel>)
 endif()
 
 # Sources rather than linked object libraries: an exported target may not name a non-exported one.
