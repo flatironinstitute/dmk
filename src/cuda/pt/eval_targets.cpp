@@ -49,8 +49,7 @@ void launch_eval_side(JitCache &cache, dmk::cuda::EvalTargetsArgs<Real> args, in
         JitKey key;
         key.name = "PtEvalTargetsByBoxKernel";
         key.real = jit_real_name<Real>();
-        key.sm_major = cache.sm_major();
-        key.sm_minor = cache.sm_minor();
+        key.device_arch = cache.device_arch();
         key.params = {{"DIM", DIM},
                       {"EVAL_LEVEL", eval_level},
                       {"N_CHARGE_DIM", n_charge_dim},

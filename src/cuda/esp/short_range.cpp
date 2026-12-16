@@ -179,8 +179,7 @@ void short_range_gpu(GpuState &gpu, int n, const Real *d_pos_aos, const Real *d_
     JitKey key;
     key.name = kernel_name;
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params["BLOCK_SIZE"] = kBlockSize;
     key.params["TILE_WIDTH"] = kTileWidth;
     key.params["TARGETS_PER_THREAD"] = targets_per_thread(out_dim);

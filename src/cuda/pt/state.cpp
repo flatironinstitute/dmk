@@ -60,8 +60,7 @@ void launch_stresslet_charge(const Real *densities, const Real *normals, Real *o
     JitKey key;
     key.name = "PtStressletChargeKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel = cache.get_kernel_from_source(
         key, [&] { return make_stage_source("pt/shared_state.cu", key, "", "SharedState"); });
@@ -79,8 +78,7 @@ void launch_accumulate(Real *out, const Real *pot_eval, const Real *pot_extra, i
     JitKey key;
     key.name = "PtAccumulateKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel = cache.get_kernel_from_source(
         key, [&] { return make_stage_source("pt/shared_state.cu", key, "", "SharedState"); });

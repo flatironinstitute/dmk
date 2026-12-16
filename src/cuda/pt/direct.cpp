@@ -330,8 +330,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             JitKey key;
             key.name = kernel_name;
             key.real = jit_real_name<Real>();
-            key.sm_major = cache.sm_major();
-            key.sm_minor = cache.sm_minor();
+            key.device_arch = cache.device_arch();
             key.params = cfg;
             key.params.emplace("N3L", 0);
             key.params.emplace("BOXES_PER_BLOCK", 1);

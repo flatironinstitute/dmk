@@ -25,17 +25,14 @@ class JitCache {
     /// keep source assembly off the hot (cache-hit) launch path.
     std::shared_ptr<JitKernel> get_kernel_from_source(const JitKey &key, const std::function<std::string()> &source_fn,
                                                       const std::string &name_expression = {});
-    int sm_major() const { return sm_major_; }
-    int sm_minor() const { return sm_minor_; }
+    const DeviceArchitecture &device_arch() const { return device_arch_; }
 
-  private:
+    private:
     std::mutex mutex_;
     std::unordered_map<std::string, std::shared_ptr<JitKernel>> cache_;
     JitCompiler compiler_;
 
-    int device_ = 0;
-    int sm_major_ = 0;
-    int sm_minor_ = 0;
+    const DeviceArchitecture device_arch_;
 };
 
 } // namespace dmk::cuda::jit

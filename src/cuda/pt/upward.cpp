@@ -77,8 +77,7 @@ void launch_zero_box_slabs(Real *flat, const long *offsets, const int *boxes, in
     JitKey key;
     key.name = "PtZeroBoxSlabsKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel = cache.get_kernel_from_source(
         key, [&] { return make_stage_source("pt/shared_state.cu", key, "", "SharedState"); });
@@ -133,8 +132,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
                 JitKey key;
                 key.name = "PtCharge2ProxyKernel";
                 key.real = jit_real_name<Real>();
-                key.sm_major = cache.sm_major();
-                key.sm_minor = cache.sm_minor();
+                key.device_arch = cache.device_arch();
                 key.params = {{"N_ORDER", a.n_order},
                               {"N_CHARGE_DIM", a.n_charge_dim},
                               {"CHUNK", p.at("CHUNK")},

@@ -6,11 +6,31 @@
 
 namespace dmk::cuda::jit {
 
+enum class GpuVendor {
+    NVIDIA,
+    AMD
+};
+
+enum class GpuBackend {
+    CUDA,
+    HIP
+};
+
+enum class JitBackend {
+    NVRTC,
+    HIPRTC
+};
+
+struct DeviceArchitecture {
+    GpuVendor gpu_vendor; // cuda or hip
+    std::string target; // e.g. sm_120 on cuda, gfx942 on rocm
+    int warp_size;
+};
+
 struct JitKey {
     std::string name;
     std::string real;
-    int sm_major = 0;
-    int sm_minor = 0;
+    DeviceArchitecture device_arch;
 
     // compile time params
     std::map<std::string, int> params;

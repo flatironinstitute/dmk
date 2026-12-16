@@ -94,8 +94,7 @@ void launch_pw2proxy(std::vector<dmk::cuda::PwToProxyArgs<Real>> &args_h, Real *
         JitKey key;
         key.name = "PtPwToProxyMultiLevelKernel";
         key.real = jit_real_name<Real>();
-        key.sm_major = cache.sm_major();
-        key.sm_minor = cache.sm_minor();
+        key.device_arch = cache.device_arch();
         key.params = {{"N_ORDER", a0.n_order},
                       {"N_PW", a0.n_pw},
                       {"N_PW2", a0.n_pw2},

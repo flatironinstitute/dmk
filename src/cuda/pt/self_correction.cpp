@@ -26,8 +26,7 @@ void launch_self_correction(JitCache &cache, const dmk::cuda::SelfCorrectionArgs
     JitKey key;
     key.name = "PtSelfCorrectionKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     auto kernel = cache.get_kernel_from_source(
         key, [&] { return make_stage_source("pt/self_correction.cu", key, "", "PtSelfCorrection"); });
     dmk::cuda::SelfCorrectionArgs<Real> a = args;

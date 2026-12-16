@@ -46,8 +46,7 @@ void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_
         JitKey key;
         key.name = "PtTensorprodKernel";
         key.real = jit_real_name<Real>();
-        key.sm_major = cache.sm_major();
-        key.sm_minor = cache.sm_minor();
+        key.device_arch = cache.device_arch();
         key.params = {{"N_ORDER", args.n_order},          {"N_CHARGE_DIM", args.n_charge_dim},
                       {"BLOCK_SIZE", p.at("BLOCK_SIZE")}, {"TENSOR_Z_TILE", p.at("Z_TILE")},
                       {"TENSOR_I_TILE", p.at("I_TILE")},  {"TENSOR_J_TILE", p.at("J_TILE")}};
@@ -122,8 +121,7 @@ void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t pro
         JitKey key;
         key.name = "PtTensorprodUpKernel";
         key.real = jit_real_name<Real>();
-        key.sm_major = cache.sm_major();
-        key.sm_minor = cache.sm_minor();
+        key.device_arch = cache.device_arch();
         key.params = {{"N_ORDER", n_order},
                       {"BLOCK_SIZE", p.at("BLOCK_SIZE")},
                       {"K_TILE", p.at("K_TILE")},

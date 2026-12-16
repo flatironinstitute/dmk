@@ -29,8 +29,7 @@ const jit::JitKernel &support_kernel(int stage, int projector) {
     JitKey key;
     key.name = kernel_name;
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params["STAGE"] = stage;
     key.params["BLOCK_SIZE"] = kSupportBlockSize;
     // Only the project stage reads it, but the dispatch is not a template so every stage defines it.

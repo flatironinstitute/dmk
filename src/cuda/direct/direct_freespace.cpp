@@ -99,8 +99,7 @@ void direct_freespace(const pdmk_params &params, dmk_eval_type eval, int n_src, 
     JitKey key;
     key.name = kernel_name;
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params["BLOCK_SIZE"] = kBlockSize;
     key.params["SRC_TILE"] = kSrcTile;
     key.params["SRC_SPLIT"] = kSrcSplit;

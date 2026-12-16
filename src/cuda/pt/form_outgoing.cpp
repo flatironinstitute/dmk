@@ -49,8 +49,7 @@ void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::cuda::MultiplyCd2pAr
     JitKey key;
     key.name = "PtMultiplyCd2pMultiLevelKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
@@ -70,8 +69,8 @@ void launch_multiply_stokeslet_3d(JitCache &cache, const dmk::cuda::MultiplyStok
     JitKey key;
     key.name = "PtMultiplyStokeslet3DByBoxKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
+    
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
@@ -90,8 +89,8 @@ void launch_multiply_stresslet_3d(JitCache &cache, const dmk::cuda::MultiplyStre
     JitKey key;
     key.name = "PtMultiplyStresslet3DByBoxKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
+    
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
@@ -108,8 +107,8 @@ void launch_multiply_laplace_dipole_3d(JitCache &cache, const dmk::cuda::Multipl
     JitKey key;
     key.name = "PtMultiplyLaplaceDipole3DByBoxKernel";
     key.real = jit_real_name<Real>();
-    key.sm_major = cache.sm_major();
-    key.sm_minor = cache.sm_minor();
+    key.device_arch = cache.device_arch();
+    
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });

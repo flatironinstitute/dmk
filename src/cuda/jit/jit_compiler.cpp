@@ -99,8 +99,7 @@ void report_jit_compiles() {
                    s.total_ms / s.count, s.max_ms);
 }
 
-CompiledBinary JitCompiler::compile(const std::string &source, const std::string &program_name, int sm_major,
-                                    int sm_minor, const std::vector<std::string> &extra_options,
+CompiledBinary JitCompiler::compile(const std::string &source, const std::string &program_name, const DeviceArchitecture &device_arch, const std::vector<std::string> &extra_options,
                                     const std::string &name_expression) const {
     const auto compile_start = std::chrono::steady_clock::now();
     nvrtcProgram prog = nullptr;
@@ -132,7 +131,7 @@ CompiledBinary JitCompiler::compile(const std::string &source, const std::string
     std::vector<std::string> options_storage;
 
     options_storage.push_back("--std=c++20");
-    options_storage.push_back("--gpu-architecture=sm_" + std::to_string(sm_major) + std::to_string(sm_minor));
+    options_storage.push_back("--gpu-architecture=" + device_arch.target);
     options_storage.push_back("-lineinfo");
     // Every JIT source is a device-only translation unit.
     // NVRTC before 13.0 does not accept __device__ on lambdas by default
