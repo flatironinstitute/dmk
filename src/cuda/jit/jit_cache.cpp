@@ -2,8 +2,22 @@
 
 namespace dmk::cuda::jit {
 
-
 DeviceArchitecture query_device_architecture() {
+#ifdef DMK_GPU_BACKEND_HIP // Eww backend selection ifdefs in my code blah blah blah. I don't feel like having three files for one function.
+    int device;
+    auto err = hipGetDevice(&device);
+    if (err != hipSuccess) {
+        throw std::runtime_error(std::string("hipGetDevice failed: ") + hipGetErrorString(err));
+    }
+
+    hipDeviceProp_t prop{};
+    err = hipGetDeviceProperties(&prop, device);
+    if (err != hipSuccess) {
+        throw std::runtime_error(std::string("hipGetDeviceProperties failed: ") + hipGetErrorString(err));
+    }
+
+    return {.gpu_vendor = GpuVendor::AMD, .target = prop.gcnArchName, .warp_size = prop.warpSize};
+#else
     CUresult res = cuInit(0);
 
     if (res != CUDA_SUCCESS) {
@@ -28,11 +42,10 @@ DeviceArchitecture query_device_architecture() {
         throw std::runtime_error(std::string("cudaGetDeviceProperties failed: ") + cudaGetErrorString(err));
     }
 
-    return {.gpu_vendor = GpuVendor::NVIDIA, 
-        .target = "sm_" + std::to_string(prop.major) + std::to_string(prop.minor),
-        .warp_size = prop.warpSize,
-    };
-
+    return {.gpu_vendor = GpuVendor::NVIDIA,
+            .target = "sm_" + std::to_string(prop.major) + std::to_string(prop.minor),
+            .warp_size = prop.warpSize};
+#endif
 }
 
 std::string JitKey::to_string() const {

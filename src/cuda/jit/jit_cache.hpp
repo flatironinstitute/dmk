@@ -1,8 +1,5 @@
 #pragma once
 
-#include <cuda.h>
-#include <cuda_runtime.h>
-
 #include "jit_compiler.hpp"
 #include "jit_kernel.hpp"
 #include "jit_types.hpp"
@@ -13,6 +10,8 @@
 #include <vector>
 
 namespace dmk::cuda::jit {
+
+DeviceArchitecture query_device_architecture();
 
 class JitCache {
   public:
