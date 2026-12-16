@@ -5,7 +5,6 @@
 #include "../jit/jit_cache.hpp"
 #include "../jit/jit_kernel.hpp"
 #include "../jit/jit_source_utils.hpp"
-#include "../pt/launchers.hpp"
 
 #include <cstdio>
 #include <memory>
@@ -38,7 +37,7 @@ const jit::JitKernel &support_kernel(int stage, int projector) {
     // JitCache owns the kernel and outlives every launch, so returning a reference is safe.
     return *cache.get_kernel_from_source(key, [&] {
         const std::string prelude = "#define DMK_ESP_SUPPORT_KERNEL_NAME " + kernel_name + "\n\n";
-        return pt::make_stage_source("esp/support.cu", key, prelude, "EspSupport");
+        return jit::make_stage_source("esp/support.cu", key, prelude, "EspSupport");
     });
 }
 

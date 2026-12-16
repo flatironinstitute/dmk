@@ -1,40 +1,22 @@
 #pragma once
 
-// Thin, stage-agnostic launcher helpers over the shared JIT core. Each V2 pass
-// launcher composes these instead of duplicating the source-assembly + tune
-// boilerplate:
-//   - emit_params:      key.params -> `constexpr int NAME = VALUE;` lines
-//   - make_stage_source: prelude + emit_params + load_split(<file>)
-//   - autotune_config:   grid tune (shared tune_grid) + in-process cache
+// Shared device and autotuning helpers for the pass launchers.
 
 #include "../jit/autotune.hpp"
 #include "../jit/jit_kernel.hpp"
-#include "../jit/jit_types.hpp"
 
 #include <cuda_runtime.h>
 
 #include <functional>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace dmk::cuda::pt {
 
-using jit::JitKey;
 using jit::TuningParameter;
 using jit::TuningParams;
-
-/// Emit each integer key param as a `constexpr int`. Replaces the per-stage
-/// make_*_specialization_constants helpers.
-std::string emit_params(const JitKey &key);
-
-/// Assemble a full JIT translation unit: a stage-specific `prelude` (types,
-/// baked coeffs, evaluator typedef), then emit_params(key), then the split
-/// device source loaded from `filename` (header + kernel around // KERNEL_START).
-std::string make_stage_source(std::string_view filename, const JitKey &key, const std::string &prelude,
-                              std::string_view label);
 
 /// In-process lookup of an already-tuned config for `tune_key` (the same cache
 /// autotune_config populates). Returns nullopt on first encounter.

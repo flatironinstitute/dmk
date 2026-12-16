@@ -3,7 +3,6 @@
 #include "../jit/jit_cache.hpp"
 #include "../jit/jit_kernel.hpp"
 #include "../jit/jit_source_utils.hpp"
-#include "../pt/launchers.hpp"
 
 #include <dmk/cuda/direct_freespace_kernelargs.hpp>
 #include <dmk/cuda/helpers.hpp>
@@ -108,7 +107,7 @@ void direct_freespace(const pdmk_params &params, dmk_eval_type eval, int n_src, 
         const std::string prelude = "#define DMK_DIRECT_KERNEL_NAME " + kernel_name + "\n\n" +
                                     "#define DMK_DIRECT_EVALUATOR " + evaluator_expr(params.kernel, dim, eval_level) +
                                     "\n\n";
-        return pt::make_stage_source("direct/direct_freespace.cu", key, prelude, "DirectFreespace");
+        return jit::make_stage_source("direct/direct_freespace.cu", key, prelude, "DirectFreespace");
     });
 
     DirectFreespaceArgs<Real> a;

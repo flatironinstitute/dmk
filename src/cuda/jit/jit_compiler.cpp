@@ -182,7 +182,7 @@ CompiledBinary JitCompiler::compile(const std::string &source, const std::string
             throw_nvrtc(res, "nvrtcGetCUBIN", log);
         }
 
-        out.is_cubin = true;
+        out.format = BinaryFormat::CUBIN;
     } else {
         size_t ptx_size = 0;
         res = nvrtcGetPTXSize(prog, &ptx_size);
@@ -199,8 +199,7 @@ CompiledBinary JitCompiler::compile(const std::string &source, const std::string
             nvrtcDestroyProgram(&prog);
             throw_nvrtc(res, "nvrtcGetPTX", log);
         }
-
-        out.is_cubin = false;
+        out.format = BinaryFormat::PTX;
     }
     if (!name_expression.empty()) {
         const char *lowered = nullptr;

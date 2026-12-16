@@ -1,7 +1,5 @@
 #include "launchers.hpp"
 
-#include "../jit/jit_source_utils.hpp"
-
 #include <cuda.h>
 #include <cuda_runtime.h>
 
@@ -28,27 +26,6 @@ std::map<std::string, TuningParams> &tune_cache() {
 }
 
 } // namespace
-
-std::string emit_params(const JitKey &key) {
-    std::ostringstream ss;
-    for (const auto &[name, value] : key.params) {
-        ss << "constexpr int " << name << " = " << value << ";\n";
-    }
-    ss << "\n";
-    return ss.str();
-}
-
-std::string make_stage_source(std::string_view filename, const JitKey &key, const std::string &prelude,
-                              std::string_view label) {
-    const jit::SplitSource split = jit::load_split_jit_source(filename, label);
-    std::ostringstream ss;
-    ss << "using Real = " << key.real << ";\n\n";
-    ss << prelude;
-    ss << emit_params(key);
-    ss << split.header << "\n";
-    ss << split.kernel << "\n";
-    return ss.str();
-}
 
 const cudaDeviceProp &device_prop() {
     static const cudaDeviceProp prop = [] {

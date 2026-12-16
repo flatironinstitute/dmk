@@ -192,7 +192,7 @@ void short_range_gpu(GpuState &gpu, int n, const Real *d_pos_aos, const Real *d_
     const std::shared_ptr<jit::JitKernel> kernel = cache.get_kernel_from_source(key, [&] {
         const std::string prelude = "#define DMK_ESP_SR_KERNEL_NAME " + kernel_name + "\n\n" + coeff_struct +
                                     "#define DMK_ESP_SR_EVALUATOR " + evaluator_expr + "\n\n";
-        return pt::make_stage_source("esp/short_range.cu", key, prelude, "EspShortRange");
+        return jit::make_stage_source("esp/short_range.cu", key, prelude, "EspShortRange");
     });
 
     if (shared_bytes > 0) {

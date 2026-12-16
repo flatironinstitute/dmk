@@ -49,7 +49,12 @@ option(DMK_HAVE_MPI "Use MPI for parallelism" ON)
 
 option(DMK_HAVE_OPENMP "Use OpenMP for parallelism" ON)
 option(DMK_USE_JIT "Use JIT compilation where supported (requires LLVM)" OFF)
-option(DMK_GPU_OFFLOAD "Enable GPU offloading via CUDA" OFF)
+option(DMK_GPU_OFFLOAD "Enable GPU offloading (HIP currently builds only the JIT compiler)" OFF)
+set(DMK_GPU_BACKEND "CUDA" CACHE STRING "GPU backend")
+set_property(CACHE DMK_GPU_BACKEND PROPERTY STRINGS CUDA HIP)
+if (DMK_GPU_OFFLOAD AND NOT DMK_GPU_BACKEND MATCHES "^(CUDA|HIP)$")
+  message(FATAL_ERROR "Unknown DMK_GPU_BACKEND '${DMK_GPU_BACKEND}'. Expected CUDA or HIP.")
+endif()
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "Intel")
   set(DMK_VECLIB_DEFINE "SCTL_HAVE_SVML")
@@ -81,6 +86,7 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   endif()
 endif()
 if (DMK_BUILD_TESTS)
+  enable_testing()
   set(DMK_TEST_SRC src/doctest.cpp)
 else()
   set(DMK_TEST_SRC)
@@ -89,6 +95,91 @@ endif()
 
 if (DMK_INSTRUMENT)
   list(APPEND DMK_CXX_FLAGS "-DSCTL_PROFILE=5" "-DDMK_INSTRUMENT")
+endif()
+
+set(DMK_INCLUDES
+  ${PROJECT_SOURCE_DIR}/include
+  ${PROJECT_SOURCE_DIR}/extern/SCTL/include
+  ${DMK_GENERATED_INCLUDE_DIR}
+)
+
+# Vendored dependencies are archived into libdmk.a and linked into libdmk.so, so they must be built
+# static and PIC. Normal variables, so a cached BUILD_SHARED_LIBS cannot override them.
+set(BUILD_SHARED_LIBS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(extern/spdlog EXCLUDE_FROM_ALL)
+add_subdirectory(extern/doctest EXCLUDE_FROM_ALL)
+
+if (DMK_GPU_OFFLOAD)
+  set(DMK_JIT_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  # Root that embedded JIT source keys are relative to; feeds both the embed script and
+  # DMK_JIT_SOURCE_DIR, which have to agree.
+  set(DMK_JIT_EMBED_ROOT "${PROJECT_SOURCE_DIR}/src/cuda")
+  configure_file(
+    ${PROJECT_SOURCE_DIR}/src/cuda/jit/dmk_jit_config.hpp.in
+    ${DMK_JIT_GENERATED_INCLUDE_DIR}/dmk_jit_config.hpp
+    @ONLY
+  )
+
+  file(GLOB DMK_JIT_CU_SOURCES CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/src/cuda/*/jit_sources/*.cu")
+  file(GLOB DMK_JIT_HEADER_FILES CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/include/dmk/cuda/*_kernelargs.hpp")
+  # Device-only headers a JIT source may include that are not kernel-arg structs.
+  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/cuda/bessel_device.hpp")
+  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/cuda/poly_evaluators_device.hpp")
+  set(DMK_JIT_EMBED_HEADERS "")
+  foreach(hfile ${DMK_JIT_HEADER_FILES})
+    get_filename_component(hname "${hfile}" NAME)
+    list(APPEND DMK_JIT_EMBED_HEADERS "dmk/cuda/${hname}=${hfile}")
+  endforeach()
+  set(DMK_JIT_EMBEDDED_SOURCES "${DMK_JIT_GENERATED_INCLUDE_DIR}/dmk_jit_embedded_sources.cpp")
+
+  string(REPLACE ";" "|" DMK_JIT_CU_SOURCES_ARG "${DMK_JIT_CU_SOURCES}")
+  string(REPLACE ";" "|" DMK_JIT_EMBED_HEADERS_ARG "${DMK_JIT_EMBED_HEADERS}")
+
+  add_custom_command(
+    OUTPUT ${DMK_JIT_EMBEDDED_SOURCES}
+    COMMAND ${CMAKE_COMMAND}
+      -DEMBED_OUTPUT=${DMK_JIT_EMBEDDED_SOURCES}
+      -DEMBED_CU=${DMK_JIT_CU_SOURCES_ARG}
+      -DEMBED_HEADERS=${DMK_JIT_EMBED_HEADERS_ARG}
+      -DEMBED_ROOT=${DMK_JIT_EMBED_ROOT}
+      -P ${PROJECT_SOURCE_DIR}/cmake/embed_jit_sources.cmake
+    DEPENDS ${DMK_JIT_CU_SOURCES} ${DMK_JIT_HEADER_FILES}
+      ${PROJECT_SOURCE_DIR}/cmake/embed_jit_sources.cmake
+    VERBATIM
+  )
+
+  # Both compilers consume the embedded sources as strings from host C++.
+  add_library(dmk_jit_compiler OBJECT
+    ${DMK_JIT_EMBEDDED_SOURCES}
+    src/cuda/jit/jit_compiler_common.cpp
+    src/cuda/jit/jit_source_utils.cpp
+  )
+  target_include_directories(dmk_jit_compiler
+    PUBLIC ${PROJECT_SOURCE_DIR}/src
+    PRIVATE ${DMK_INCLUDES} ${DMK_JIT_GENERATED_INCLUDE_DIR}
+  )
+  target_link_libraries(dmk_jit_compiler PRIVATE spdlog::spdlog_header_only)
+
+  if (DMK_BUILD_TESTS)
+    add_executable(test_jit_compiler test/test_jit_compiler.cpp)
+    target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler doctest::doctest)
+    target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
+    add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
+  endif()
+
+  # Until the HIP runtime is ported, build just the compiler and its logger.
+  # This keeps offline AMD compilation independent of CUDA and the solver.
+  if (DMK_GPU_BACKEND STREQUAL "HIP")
+    message(STATUS "HIP backend: building only dmk_jit_compiler (no solver or runtime)")
+    find_package(hiprtc CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
+    target_sources(dmk_jit_compiler PRIVATE src/cuda/jit/jit_compiler_hiprtc.cpp src/logger.cpp)
+    target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
+    target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+    return()
+  endif()
 endif()
 
 set(DMK_OPENMP_TARGET "")
@@ -128,56 +219,23 @@ if (DMK_GPU_OFFLOAD)
     list(APPEND DMK_GPU_TARGET CUDA::nvtx3)
     list(APPEND DMK_CXX_FLAGS "-DDMK_HAVE_NVTX")
   endif()
-  set(DMK_CUDA_JIT_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  # Root that embedded JIT source keys are relative to; feeds both the embed script and
-  # DMK_JIT_SOURCE_DIR, which have to agree.
-  set(DMK_JIT_EMBED_ROOT "${PROJECT_SOURCE_DIR}/src/cuda")
-  configure_file(
-    ${PROJECT_SOURCE_DIR}/src/cuda/jit/dmk_jit_config.hpp.in
-    ${DMK_CUDA_JIT_GENERATED_INCLUDE_DIR}/dmk_jit_config.hpp
-    @ONLY
-  )
-
-  file(GLOB DMK_JIT_CU_SOURCES CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/src/cuda/*/jit_sources/*.cu")
-  file(GLOB DMK_JIT_HEADER_FILES CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/include/dmk/cuda/*_kernelargs.hpp")
-  # Device-only headers a JIT source may include that are not kernel-arg structs.
-  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/cuda/bessel_device.hpp")
-  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/cuda/poly_evaluators_device.hpp")
-  set(DMK_JIT_EMBED_HEADERS "")
-  foreach(hfile ${DMK_JIT_HEADER_FILES})
-    get_filename_component(hname "${hfile}" NAME)
-    list(APPEND DMK_JIT_EMBED_HEADERS "dmk/cuda/${hname}=${hfile}")
-  endforeach()
-  set(DMK_JIT_EMBEDDED_SOURCES "${DMK_CUDA_JIT_GENERATED_INCLUDE_DIR}/dmk_jit_embedded_sources.cpp")
-
-  string(REPLACE ";" "|" DMK_JIT_CU_SOURCES_ARG "${DMK_JIT_CU_SOURCES}")
-  string(REPLACE ";" "|" DMK_JIT_EMBED_HEADERS_ARG "${DMK_JIT_EMBED_HEADERS}")
-
-  add_custom_command(
-    OUTPUT ${DMK_JIT_EMBEDDED_SOURCES}
-    COMMAND ${CMAKE_COMMAND}
-      -DEMBED_OUTPUT=${DMK_JIT_EMBEDDED_SOURCES}
-      -DEMBED_CU=${DMK_JIT_CU_SOURCES_ARG}
-      -DEMBED_HEADERS=${DMK_JIT_EMBED_HEADERS_ARG}
-      -DEMBED_ROOT=${DMK_JIT_EMBED_ROOT}
-      -P ${PROJECT_SOURCE_DIR}/cmake/embed_jit_sources.cmake
-    DEPENDS ${DMK_JIT_CU_SOURCES} ${DMK_JIT_HEADER_FILES}
-      ${PROJECT_SOURCE_DIR}/cmake/embed_jit_sources.cmake
-    VERBATIM
-  )
-
   list(APPEND DMK_CXX_FLAGS "-DDMK_GPU_OFFLOAD")
+  target_sources(dmk_jit_compiler PRIVATE src/cuda/jit/jit_compiler_nvrtc.cpp)
+  target_link_libraries(dmk_jit_compiler PUBLIC CUDA::nvrtc PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
+  target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+  if (DMK_BUILD_TESTS)
+    # The CUDA solver normally supplies the logger. Keep this test independent of the solver.
+    target_sources(test_jit_compiler PRIVATE src/logger.cpp)
+    target_include_directories(test_jit_compiler PRIVATE ${DMK_INCLUDES})
+    target_link_libraries(test_jit_compiler PRIVATE spdlog::spdlog_header_only ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
+    target_compile_options(test_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+  endif()
 endif()
 
-set(DMK_CUDA_JIT_SRC
-  ${DMK_JIT_EMBEDDED_SOURCES}
+set(DMK_JIT_RUNTIME_SOURCES
   src/cuda/jit/autotune.cpp
   src/cuda/jit/jit_cache.cpp
-  src/cuda/jit/jit_compiler.cpp
   src/cuda/jit/jit_kernel.cpp
-  src/cuda/jit/jit_source_utils.cpp
 )
 
 find_package(BLAS REQUIRED)
@@ -193,17 +251,7 @@ if (DMK_BUILD_PVFMM)
   FetchContent_MakeAvailable(pvfmm_lib)
 endif()
 
-set(DMK_INCLUDES
-  ${PROJECT_SOURCE_DIR}/include
-  ${PROJECT_SOURCE_DIR}/extern/SCTL/include
-  ${DMK_GENERATED_INCLUDE_DIR}
-)
-
 include(FetchContent)
-# Vendored dependencies are archived into libdmk.a and linked into libdmk.so, so they must be built
-# static and PIC. Normal variables, so a cached BUILD_SHARED_LIBS cannot override them.
-set(BUILD_SHARED_LIBS OFF)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(FINUFFT_USE_DUCC0 ON CACHE BOOL "" FORCE)
 set(DMK_GPU_ESP_TARGET "")
 set(DMK_GPU_ESP_INTERFACE "")
@@ -240,8 +288,6 @@ set(MONOFIT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(MONOFIT_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(polyfit)
 
-add_subdirectory(extern/spdlog EXCLUDE_FROM_ALL)
-add_subdirectory(extern/doctest EXCLUDE_FROM_ALL)
 add_subdirectory(extern/nda EXCLUDE_FROM_ALL)
 set(DMK_JIT_TARGET "")
 if (DMK_USE_JIT)
@@ -321,7 +367,7 @@ if (DMK_GPU_OFFLOAD)
               src/cuda/direct/direct_freespace.cpp
               src/cuda/device_tree.cu
               src/cuda/pt/metadata.cu
-              ${DMK_CUDA_JIT_SRC}
+              ${DMK_JIT_RUNTIME_SOURCES}
               )
   # the one unit nvcc compiles; the rest is host-compiled with NVRTC-built kernels
   set_source_files_properties(src/cuda/device_tree.cu src/cuda/pt/metadata.cu PROPERTIES LANGUAGE CUDA)
@@ -336,7 +382,6 @@ if (DMK_GPU_OFFLOAD)
 
   target_include_directories(DMKOBJS_CUDA PRIVATE
     ${PROJECT_SOURCE_DIR}/src
-    ${DMK_CUDA_JIT_GENERATED_INCLUDE_DIR}
   )
 
   target_link_libraries(DMKOBJS_CUDA PUBLIC
@@ -353,7 +398,7 @@ endif()
 
 set(DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_BOOTSTRAP> $<TARGET_OBJECTS:DMKOBJS_AOT>)
 if (DMK_GPU_OFFLOAD)
-  list(APPEND DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_CUDA>)
+  list(APPEND DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_CUDA> $<TARGET_OBJECTS:dmk_jit_compiler>)
 endif()
 
 # Sources rather than linked object libraries: an exported target may not name a non-exported one.
@@ -469,7 +514,6 @@ configure_file(cmake/dmk.pc.in ${CMAKE_CURRENT_BINARY_DIR}/dmk.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dmk.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 if (DMK_BUILD_TESTS)
-  enable_testing()
   add_subdirectory(test)
 endif()
 

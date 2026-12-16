@@ -39,10 +39,16 @@ struct JitKey {
     std::string to_string() const;
 };
 
+enum class BinaryFormat {
+    CUBIN,
+    PTX,
+    AMD_CODE_OBJECT
+};
+
 struct CompiledBinary {
     std::vector<char> image;
     std::string lowered_name;
-    bool is_cubin = false;
+    BinaryFormat format;
     std::string log;
 };
 

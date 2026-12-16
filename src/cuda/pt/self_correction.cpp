@@ -3,7 +3,6 @@
 #include "../jit/jit_cache.hpp"
 #include "../jit/jit_kernel.hpp"
 #include "../jit/jit_source_utils.hpp"
-#include "launchers.hpp"
 
 #include <dmk.h>
 #include <dmk/cuda/self_correction_kernelargs.hpp>

@@ -173,4 +173,25 @@ SplitSource load_split_jit_source(std::string_view filename, std::string_view la
     return split;
 }
 
+std::string emit_params(const JitKey &key) {
+    std::ostringstream ss;
+    for (const auto &[name, value] : key.params) {
+        ss << "constexpr int " << name << " = " << value << ";\n";
+    }
+    ss << "\n";
+    return ss.str();
+}
+
+std::string make_stage_source(std::string_view filename, const JitKey &key, const std::string &prelude,
+                              std::string_view label) {
+    const SplitSource split = load_split_jit_source(filename, label);
+    std::ostringstream ss;
+    ss << "using Real = " << key.real << ";\n\n";
+    ss << prelude;
+    ss << emit_params(key);
+    ss << split.header << "\n";
+    ss << split.kernel << "\n";
+    return ss.str();
+}
+
 } // namespace dmk::cuda::jit

@@ -40,6 +40,13 @@ SplitSource split_at_kernel_start(const std::string &source, std::string_view la
 
 SplitSource load_split_jit_source(std::string_view filename, std::string_view label);
 
+/// Emit each integer parameter in the JIT key as a constexpr int.
+std::string emit_params(const JitKey &key);
+
+/// Assemble the Real alias, stage prelude, integer parameters and embedded device source.
+std::string make_stage_source(std::string_view filename, const JitKey &key, const std::string &prelude,
+                              std::string_view label);
+
 /// Hash of a JIT source file's text, memoized per path. Tuning results are persisted across
 /// runs, so a kernel edit that leaves the tune key alone would otherwise keep reusing a config
 /// chosen for the old code; folding this into the key retires those entries automatically.
