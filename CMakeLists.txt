@@ -167,14 +167,21 @@ if (DMK_GPU_OFFLOAD)
   add_library(dmk_jit_kernel OBJECT)
   target_include_directories(dmk_jit_kernel PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 
+  set(DMK_JIT_RUNTIME_SOURCES
+    src/gpu/jit/autotune.cpp
+    src/gpu/jit/jit_cache.cpp
+  )
+
   if (DMK_BUILD_TESTS)
-    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp src/gpu/jit/jit_cache.cpp)
-    target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler dmk_jit_kernel doctest::doctest)
+    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp ${DMK_JIT_RUNTIME_SOURCES})
+    target_include_directories(test_jit_compiler PRIVATE ${DMK_INCLUDES})
+    target_link_libraries(test_jit_compiler PRIVATE
+      dmk_jit_compiler dmk_jit_kernel doctest::doctest spdlog::spdlog_header_only)
     target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
     add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
   endif()
 
-  # The autotuner and solver still depend on CUDA.
+  # The solver still depends on CUDA.
   if (DMK_GPU_BACKEND STREQUAL "HIP")
     message(STATUS "HIP backend: building the JIT compiler and kernel launcher only")
     set(HIP_PLATFORM amd)
@@ -183,6 +190,9 @@ if (DMK_GPU_OFFLOAD)
     target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_hiprtc.cpp src/logger.cpp)
     target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
     target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+    if (DMK_BUILD_TESTS)
+      target_compile_options(test_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+    endif()
 
     target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_hip.cpp src/gpu/launchers_hip.cpp)
     target_compile_definitions(dmk_jit_kernel PUBLIC DMK_GPU_BACKEND_HIP)
@@ -248,16 +258,10 @@ if (DMK_GPU_OFFLOAD)
   if (DMK_BUILD_TESTS)
     # The CUDA solver normally supplies the logger. Keep this test independent of the solver.
     target_sources(test_jit_compiler PRIVATE src/logger.cpp)
-    target_include_directories(test_jit_compiler PRIVATE ${DMK_INCLUDES})
-    target_link_libraries(test_jit_compiler PRIVATE spdlog::spdlog_header_only ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
+    target_link_libraries(test_jit_compiler PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
     target_compile_options(test_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
   endif()
 endif()
-
-set(DMK_JIT_RUNTIME_SOURCES
-  src/gpu/jit/autotune.cpp
-  src/gpu/jit/jit_cache.cpp
-)
 
 find_package(BLAS REQUIRED)
 

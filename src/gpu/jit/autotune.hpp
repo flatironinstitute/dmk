@@ -221,10 +221,10 @@ double benchmark_gpu_ms(gpuStream_t stream, const GpuBenchmarkOptions &options, 
     gpuEvent_t start = nullptr;
     gpuEvent_t stop = nullptr;
     check_gpu(gpuEventCreate(&start), "gpuEventCreate(start)");
-    check_gpu(gpuEventCreate(&stop), "gpuEventCreate(stop)");
 
     float elapsed_ms = 0.0f;
     try {
+        check_gpu(gpuEventCreate(&stop), "gpuEventCreate(stop)");
         check_gpu(gpuEventRecord(start, stream), "gpuEventRecord(start)");
         for (int i = 0; i < options.batch_launches; ++i) {
             invoke_gpu_launch(launch, stream);
@@ -233,13 +233,16 @@ double benchmark_gpu_ms(gpuStream_t stream, const GpuBenchmarkOptions &options, 
         check_gpu(gpuEventSynchronize(stop), "gpuEventSynchronize(stop)");
         check_gpu(gpuEventElapsedTime(&elapsed_ms, start, stop), "gpuEventElapsedTime");
     } catch (...) {
-        gpuEventDestroy(stop);
-        gpuEventDestroy(start);
+        if (stop)
+            helpers::warn_on_gpu_error(gpuEventDestroy(stop), "gpuEventDestroy(stop)");
+        helpers::warn_on_gpu_error(gpuEventDestroy(start), "gpuEventDestroy(start)");
         throw;
     }
 
-    check_gpu(gpuEventDestroy(stop), "gpuEventDestroy(stop)");
-    check_gpu(gpuEventDestroy(start), "gpuEventDestroy(start)");
+    const auto stop_status = gpuEventDestroy(stop);
+    const auto start_status = gpuEventDestroy(start);
+    check_gpu(stop_status, "gpuEventDestroy(stop)");
+    check_gpu(start_status, "gpuEventDestroy(start)");
 
     return static_cast<double>(elapsed_ms) / options.batch_launches;
 }

@@ -4,6 +4,7 @@
 #include "jit_test_utils.hpp"
 
 #include <gpu/runtime.hpp>
+#include <gpu/jit/autotune.hpp>
 #include <gpu/jit/jit_cache.hpp>
 #include <gpu/jit/jit_compiler.hpp>
 #include <gpu/jit/jit_kernel.hpp>
@@ -90,6 +91,34 @@ TEST_CASE_TEMPLATE("[NVRTC] self-correction falls back to PTX for a virtual arch
     check_self_correction<Real>({GpuVendor::NVIDIA, "compute_80", 32}, BinaryFormat::PTX);
 }
 #endif
+
+TEST_CASE("[JIT] launch cached kernels after threaded precompilation" * doctest::skip(no_device())) {
+    int result = 0;
+    auto device = upload(result);
+    JitCache cache;
+    const auto candidates = expand_grid({{"VALUE", {1, 2, 3, 4, 5, 6, 7, 8}}});
+    const auto key_for = [&](const TuningParams &p) {
+        return JitKey{.name = "write_value", .real = "int", .device_arch = cache.device_arch(), .params = p};
+    };
+    const auto precompile = [&](const TuningParams &p) {
+        const auto key = key_for(p);
+        cache.get_kernel_from_source(key, emit_params(key) + R"(
+            extern "C" __global__ void write_value(int *out) { *out = VALUE; }
+        )");
+    };
+    precompile_candidates("write_value", precompile, candidates);
+
+    // A normal tuning run retries failed precompiles on the caller. Require a cache hit here.
+    int *output = device.get();
+    for (const auto &p : candidates) {
+        CAPTURE(p.at("VALUE"));
+        const auto kernel = cache.get_kernel_from_source(
+            key_for(p), []() -> std::string { throw std::runtime_error("worker did not cache the kernel"); });
+        kernel->launch(dim3(1), dim3(1), 0, nullptr, output);
+        REQUIRE(gpuMemcpy(&result, output, sizeof(result), gpuMemcpyDeviceToHost) == gpuSuccess);
+        CHECK(result == p.at("VALUE"));
+    }
+}
 
 TEST_CASE("[JIT] enforce the shared memory limit" * doctest::skip(no_device())) {
     const auto arch = query_device_architecture();

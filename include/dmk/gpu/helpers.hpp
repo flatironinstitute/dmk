@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -29,6 +30,14 @@ namespace dmk::gpu::helpers {
             throw std::runtime_error(std::string("GPU error: ") + ::dmk::gpu::gpuGetErrorString(_e));                  \
     } while (0)
 
+inline void warn_on_gpu_error(gpuError_t err, const char *operation) noexcept {
+    if (err != gpuSuccess) {
+        const char *msg = gpuGetErrorString(err);
+        std::fprintf(stderr, "DMK warning: %s failed (%d): %s\n", operation, static_cast<int>(err),
+                     msg ? msg : "<unknown>");
+    }
+}
+
 // Makes `device` current for the lifetime of the guard and restores the caller's device
 // afterwards, so a DMK call never leaves the ambient device changed. Non-throwing: it runs
 // in destructors, and the device id is range-checked at tree creation.
@@ -40,7 +49,7 @@ class ScopedDevice {
     }
     ~ScopedDevice() {
         if (restore_)
-            gpuSetDevice(previous_);
+            warn_on_gpu_error(gpuSetDevice(previous_), "gpuSetDevice");
     }
     ScopedDevice(const ScopedDevice &) = delete;
     ScopedDevice &operator=(const ScopedDevice &) = delete;
@@ -112,7 +121,7 @@ inline void pool_release_idle() {
             continue;
         }
         it = free.erase(it);
-        gpuFree(b->p);
+        warn_on_gpu_error(gpuFree(b->p), "gpuFree");
         delete b;
     }
 }
@@ -132,7 +141,7 @@ inline void *pool_alloc(std::size_t bytes, gpuStream_t stream) {
         const std::size_t size = (std::max(bytes, slab_min) + slab_align - 1) / slab_align * slab_align;
         char *p = nullptr;
         if (gpuMalloc(&p, size) != gpuSuccess) {
-            gpuGetLastError();
+            (void)gpuGetLastError(); // Clear the failed allocation before retrying.
             pool_release_idle();
             DMK_CHECK_GPU(gpuMalloc(&p, size));
         }
@@ -216,7 +225,7 @@ inline void pinned_free(char *p, std::size_t bytes) {
     for (const auto &b : pool)
         held += b.second;
     if (held > retain_max) {
-        gpuFreeHost(p);
+        warn_on_gpu_error(gpuFreeHost(p), "gpuFreeHost");
         return;
     }
     pool.emplace_back(p, bytes);
@@ -410,7 +419,7 @@ class DeviceStream {
 
     void reset() {
         if (s_) {
-            gpuStreamDestroy(s_);
+            warn_on_gpu_error(gpuStreamDestroy(s_), "gpuStreamDestroy");
             s_ = nullptr;
         }
     }
@@ -448,7 +457,7 @@ class DeviceEvent {
 
     void reset() {
         if (e_) {
-            gpuEventDestroy(e_);
+            warn_on_gpu_error(gpuEventDestroy(e_), "gpuEventDestroy");
             e_ = nullptr;
         }
     }

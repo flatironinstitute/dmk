@@ -5,7 +5,6 @@
 
 #include <dmk/logger.h>
 
-#include <cuda.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <unistd.h>
@@ -416,6 +415,9 @@ void log_tune_result(const std::string &kernel, const TuningParams &params, doub
 
 double precompile_candidates(const std::string &kernel, const std::function<void(const TuningParams &)> &precompile,
                              const std::vector<TuningParams> &candidates) {
+    if (candidates.empty())
+        return 0.0;
+
     // The cores this process is bound to, which under MPI is its share of the node.
     unsigned n_threads = std::thread::hardware_concurrency();
     cpu_set_t affinity;
@@ -433,19 +435,19 @@ double precompile_candidates(const std::string &kernel, const std::function<void
     log->debug("jit: precompiling {} configs for {} on {} threads", candidates.size(), kernel, n_threads);
     const auto start = std::chrono::steady_clock::now();
 
-    // A fresh thread has no current context, and loading a compiled module is a driver call:
-    // without this every worker compiles, fails to load, and discards the result.
-    CUcontext context = nullptr;
-    cuCtxGetCurrent(&context);
+    int device = 0;
+    check_gpu(gpuGetDevice(&device), "precompile_candidates gpuGetDevice");
 
+    std::atomic<gpuError_t> setup_error{gpuSuccess};
     std::atomic<std::size_t> next{0};
     std::atomic<int> failures{0};
     std::vector<std::thread> workers;
     workers.reserve(n_threads);
     for (unsigned t = 0; t < n_threads; ++t) {
         workers.emplace_back([&] {
-            if (context) {
-                cuCtxSetCurrent(context);
+            if (const auto err = gpuSetDevice(device); err != gpuSuccess) {
+                setup_error.store(err);
+                return;
             }
             for (std::size_t i = next++; i < candidates.size(); i = next++) {
                 try {
@@ -459,6 +461,7 @@ double precompile_candidates(const std::string &kernel, const std::function<void
     for (auto &w : workers) {
         w.join();
     }
+    check_gpu(setup_error.load(), "precompile_candidates gpuSetDevice");
 
     const double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     log->debug("jit: precompiled {} configs for {} in {:.2f} s", candidates.size(), kernel, elapsed_s);
