@@ -1,11 +1,10 @@
 #pragma once
 
-// Shared device and autotuning helpers for the pass launchers.
+// Shared autotuning helpers for the pass launchers.
 
 #include "../jit/autotune.hpp"
-#include "../jit/jit_kernel.hpp"
 
-#include <gpu/runtime.hpp>
+#include <gpu/launchers.hpp>
 
 #include <functional>
 #include <optional>
@@ -37,27 +36,6 @@ TuningParams autotune_config(const std::string &tune_key, const std::string &ker
 /// Clamp each tiling parameter to the extent it tiles, so tiles wider than their loop bound
 /// collapse onto it. Only valid where the extent is fixed at compile time.
 TuningParams clamp_tiles(TuningParams params, const std::vector<std::pair<const char *, int>> &tile_extents);
-
-/// Static __shared__ bytes a compiled kernel uses; shares the per-block budget with the dynamic
-/// request, so the opt-in threshold has to include it.
-std::size_t static_smem(const jit::JitKernel &kernel);
-
-/// Opt in to >48KB shared memory for a compiled kernel (no-op below the static limit). Must be
-/// called before launching with that shared_bytes.
-void set_max_dynamic_smem(const jit::JitKernel &kernel, std::size_t shared_bytes);
-
-/// Properties of the device this rank selected, queried once and cached.
-const gpuDeviceProp &device_prop();
-
-/// Max opt-in dynamic shared memory per block for the current device.
-std::size_t device_max_shared_bytes();
-
-/// Blocks per SM a launch can reach given its shared-memory footprint and block
-/// size. Feed this to `__launch_bounds__` as a baked parameter on any kernel
-/// whose occupancy shared memory caps: left to itself ptxas budgets registers
-/// for an occupancy it will never get and pays for the shortfall by serializing
-/// loads.
-int resident_blocks_per_sm(std::size_t shared_bytes, int block_size);
 
 /// Tuning bucket for a launch of `blocks` blocks: the octave of blocks per SM, clamped to
 /// [1/16, 32]. A grid that underfills the device tunes differently from one that fills it, and

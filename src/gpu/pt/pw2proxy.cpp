@@ -108,7 +108,7 @@ void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *p
                       {"SMEM_GLOBAL", smem_global ? 1 : 0}};
         auto kernel = cache.get_kernel_from_source(
             key, [&] { return make_stage_source("pt/pw2proxy.cu", key, "", "PtPwToProxy"); });
-        set_max_dynamic_smem(*kernel, smem_global ? 0 : shared);
+        kernel->set_max_dynamic_smem(smem_global ? 0 : shared);
         if (compile_only)
             return;
         const dmk::gpu::PwToProxyArgs<Real> *dev_args = d_args.data();
@@ -160,7 +160,7 @@ void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *p
             return false;
         if (p.at("K2R") <= 0)
             return false;
-        if (p.at("MIN_BLOCKS") > resident_blocks_per_sm(smem_global ? 0 : shared_bytes(p), bs))
+        if (p.at("MIN_BLOCKS") > launch_bounds_limit(smem_global ? 0 : shared_bytes(p), bs))
             return false;
         return smem_global || shared_bytes(p) <= max_shared;
     };

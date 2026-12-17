@@ -60,7 +60,7 @@ void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int
         auto kernel = cache.get_kernel_from_source(
             key, [&] { return make_stage_source("pt/eval_targets.cu", key, "", "PtEvalTargets"); });
         const std::size_t shared = smem_coeffs ? smem_bytes : 0;
-        set_max_dynamic_smem(*kernel, shared);
+        kernel->set_max_dynamic_smem(shared);
         if (compile_only)
             return;
         kernel->launch(dim3(args.n_eval_boxes, 1, 1), dim3(p.at("BLOCK_SIZE"), 1, 1), shared, st, args);

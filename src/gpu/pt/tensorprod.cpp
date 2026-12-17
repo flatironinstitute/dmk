@@ -53,7 +53,7 @@ void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_c
         auto kernel = cache.get_kernel_from_source(
             key, [&] { return make_stage_source("pt/tensorprod.cu", key, "", "PtTensorprod"); });
         const std::size_t shared = tp_shared_bytes(args.n_order, p.at("Z_TILE"), sizeof(Real));
-        set_max_dynamic_smem(*kernel, shared);
+        kernel->set_max_dynamic_smem(shared);
         if (compile_only)
             return;
         kernel->launch(dim3(grid, args.n_charge_dim, 1), dim3(p.at("BLOCK_SIZE"), 1, 1), shared, st, args);
@@ -129,7 +129,7 @@ void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t prox
         auto kernel = cache.get_kernel_from_source(
             key, [&] { return make_stage_source("pt/tensorprod_up.cu", key, "", "PtTensorprodUp"); });
         const std::size_t bytes = tp_up_shared_bytes(n_order, p.at("K_TILE"), sizeof(Real));
-        set_max_dynamic_smem(*kernel, smem_global ? 0 : bytes);
+        kernel->set_max_dynamic_smem(smem_global ? 0 : bytes);
         if (compile_only)
             return;
         const dim3 block(p.at("BLOCK_SIZE"), 1, 1);

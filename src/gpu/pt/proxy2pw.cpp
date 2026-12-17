@@ -91,11 +91,11 @@ void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, gpuStrea
                       {"PROXY2PW_M2_TILE", p.at("M2_TILE")},
                       // Occupancy is register-bound once the working set leaves shared, and asking
                       // for the thread-limited maximum there would only buy blocks by spilling.
-                      {"MIN_BLOCKS", smem_global ? 1 : resident_blocks_per_sm(shared, p.at("BLOCK_SIZE"))},
+                      {"MIN_BLOCKS", smem_global ? 1 : launch_bounds_limit(shared, p.at("BLOCK_SIZE"))},
                       {"SMEM_GLOBAL", smem_global ? 1 : 0}};
         auto kernel = cache.get_kernel_from_source(
             key, [&] { return make_stage_source("pt/proxy2pw.cu", key, "", "PtProxy2Pw"); });
-        set_max_dynamic_smem(*kernel, smem_global ? 0 : shared);
+        kernel->set_max_dynamic_smem(smem_global ? 0 : shared);
         if (compile_only)
             return;
         const dmk::gpu::Proxy2PwArgs<Real> *dev_args = d_args.data();

@@ -24,7 +24,6 @@ using Function = CUfunction;
 class JitKernel {
   public:
     JitKernel() = default;
-    // JitKernel(Module module, Function function) : module_(module), function_(function) {}
     JitKernel(const CompiledBinary &bin, const std::string &name);
     JitKernel(const JitKernel &) = delete;
     JitKernel &operator=(const JitKernel &) = delete;
@@ -43,7 +42,9 @@ class JitKernel {
         return *this;
     }
 
-    Function function() const { return function_; }
+    std::size_t static_smem() const;
+
+    void set_max_dynamic_smem(std::size_t shared_bytes) const;
 
     template <class... Args>
     void launch(dim3 grid, dim3 block, size_t shared_bytes, gpuStream_t stream, Args &...args) const {

@@ -184,7 +184,7 @@ if (DMK_GPU_OFFLOAD)
     target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
     target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
 
-    target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_hip.cpp)
+    target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_hip.cpp src/gpu/launchers_hip.cpp)
     target_compile_definitions(dmk_jit_kernel PUBLIC DMK_GPU_BACKEND_HIP)
     target_link_libraries(dmk_jit_kernel PUBLIC hip::host)
 
@@ -242,7 +242,7 @@ if (DMK_GPU_OFFLOAD)
   target_link_libraries(dmk_jit_compiler PUBLIC CUDA::nvrtc PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
   target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
 
-  target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_cuda.cpp)
+  target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_cuda.cpp src/gpu/launchers_cuda.cpp)
   target_link_libraries(dmk_jit_kernel PUBLIC CUDA::cuda_driver CUDA::cudart)
 
   if (DMK_BUILD_TESTS)

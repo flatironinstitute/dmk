@@ -8,6 +8,7 @@
 #include <gpu/jit/jit_compiler.hpp>
 #include <gpu/jit/jit_kernel.hpp>
 #include <gpu/jit/jit_source_utils.hpp>
+#include <gpu/launchers.hpp>
 #include <dmk/gpu/direct_freespace_kernelargs.hpp>
 #include <dmk/gpu/self_correction_kernelargs.hpp>
 
@@ -89,6 +90,41 @@ TEST_CASE_TEMPLATE("[NVRTC] self-correction falls back to PTX for a virtual arch
     check_self_correction<Real>({GpuVendor::NVIDIA, "compute_80", 32}, BinaryFormat::PTX);
 }
 #endif
+
+TEST_CASE("[JIT] enforce the shared memory limit" * doctest::skip(no_device())) {
+    const auto arch = query_device_architecture();
+    CAPTURE(arch.target);
+    constexpr auto source = R"(
+        extern "C" __global__ void check_smem(int offset, int *result) {
+            __shared__ volatile int fixed[256];
+            extern __shared__ volatile int dynamic[];
+            fixed[threadIdx.x] = threadIdx.x + 1;
+            __syncthreads();
+            dynamic[offset + threadIdx.x] = fixed[255 - threadIdx.x];
+            __syncthreads();
+            if (threadIdx.x == 0)
+                *result = dynamic[offset + 255];
+        }
+    )";
+    const auto binary = JitCompiler{}.compile(source, "check_smem.cu", arch);
+    int result = 0;
+    auto device = upload(result);
+    JitKernel kernel(binary, "check_smem");
+    const auto fixed = kernel.static_smem();
+    const auto limit = device_max_shared_bytes();
+    REQUIRE(fixed >= 256 * sizeof(int));
+    REQUIRE(limit >= fixed + 256 * sizeof(int));
+
+    const auto available = limit - fixed;
+    CHECK_THROWS_AS(kernel.set_max_dynamic_smem(available + 1), std::runtime_error);
+    kernel.set_max_dynamic_smem(available);
+    int offset = int(available / sizeof(int)) - 256;
+    int *output = device.get();
+    kernel.launch(dim3(1), dim3(256), available, nullptr, offset, output);
+    REQUIRE(gpuDeviceSynchronize() == gpuSuccess);
+    REQUIRE(gpuMemcpy(&result, output, sizeof(result), gpuMemcpyDeviceToHost) == gpuSuccess);
+    CHECK(result == 1);
+}
 
 TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest::skip(no_device()), Real, float, double) {
     const auto arch = query_device_architecture();

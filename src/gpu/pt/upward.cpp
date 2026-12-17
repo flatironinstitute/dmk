@@ -121,7 +121,7 @@ void upward(State<Real, DIM> &s, gpuStream_t stream) {
                 auto kernel = cache.get_kernel_from_source(
                     key, [&] { return make_stage_source("pt/charge2proxy.cu", key, prelude, "PtCharge2Proxy"); });
                 const std::size_t shared = c2p_shared_bytes(a.n_order, a.n_charge_dim, p.at("CHUNK"), sizeof(Real));
-                set_max_dynamic_smem(*kernel, shared);
+                kernel->set_max_dynamic_smem(shared);
                 if (compile_only)
                     return;
                 kernel->launch(dim3(n_launch, 1, 1), dim3(p.at("BLOCK_SIZE"), 1, 1), shared, st, a, group_perm);

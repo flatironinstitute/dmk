@@ -6,7 +6,7 @@
 #include "../jit/jit_cache.hpp"
 #include "../jit/jit_kernel.hpp"
 #include "../jit/jit_source_utils.hpp"
-#include "../pt/launchers.hpp"
+#include <gpu/launchers.hpp>
 
 #include <dmk/gpu/esp_sr_kernelargs.hpp>
 #include <dmk/direct.hpp>
@@ -198,8 +198,8 @@ void short_range_gpu(GpuState &gpu, int n, const Real *d_pos_aos, const Real *d_
     if (shared_bytes > 0) {
         // The per-tile AABB table grows with particles-per-cell, and shares the device budget with
         // the kernel's static __shared__.
-        const std::size_t static_bytes = pt::static_smem(*kernel);
-        const std::size_t cap = pt::device_max_shared_bytes();
+        const std::size_t static_bytes = kernel->static_smem();
+        const std::size_t cap = device_max_shared_bytes();
         if (shared_bytes + static_bytes > cap)
             throw api_error(
                 DMK_ERR_INVALID_ARGUMENT,
@@ -209,7 +209,7 @@ void short_range_gpu(GpuState &gpu, int n, const Real *d_pos_aos, const Real *d_
                     " B of static shared memory (max_tiles=" + std::to_string(max_tiles) + ", n=" + std::to_string(n) +
                     ", nc=" + std::to_string(nc) + ") but this device allows " + std::to_string(cap) +
                     " B per block. Use a smaller r_c (more, smaller cells), fewer sources, or the Dense strategy.");
-        pt::set_max_dynamic_smem(*kernel, shared_bytes);
+        kernel->set_max_dynamic_smem(shared_bytes);
     }
 
     EspSrArgs<Real> a;
