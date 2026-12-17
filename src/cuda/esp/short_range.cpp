@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::esp {
+namespace dmk::gpu::esp {
 namespace {
 
 using jit::jit_real_name;
@@ -242,4 +242,4 @@ template void short_range_gpu<float>(GpuState &, int, const float *, const float
 template void short_range_gpu<double>(GpuState &, int, const double *, const double *, double *, double *, double *,
                                       double *);
 
-} // namespace dmk::cuda::esp
+} // namespace dmk::gpu::esp

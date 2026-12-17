@@ -24,7 +24,7 @@
 #include <thrust/system/cuda/execution_policy.h>
 #include <thrust/transform_reduce.h>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using Attr = device_tree::NodeAttr;
@@ -50,8 +50,8 @@ constexpr int n_child_slots() {
 /// cudaFree synchronizes the whole device. Paired with par_nosync so a pass never joins on its own.
 struct PoolAlloc {
     using value_type = char;
-    char *allocate(std::ptrdiff_t n) { return static_cast<char *>(dmk::cuda_helpers::pool_alloc((std::size_t)n, 0)); }
-    void deallocate(char *p, std::size_t) { dmk::cuda_helpers::pool_free(p); }
+    char *allocate(std::ptrdiff_t n) { return static_cast<char *>(dmk::gpu::helpers::pool_alloc((std::size_t)n, 0)); }
+    void deallocate(char *p, std::size_t) { dmk::gpu::helpers::pool_free(p); }
 };
 
 inline auto policy(PoolAlloc &alloc) { return thrust::cuda::par_nosync(alloc).on(0); }
@@ -1108,13 +1108,13 @@ void node_status_local(const BoxStatusInputs<DIM> &in, const BoxStatusOutputs &o
 template <typename Real>
 void node_status_global(const Real *d_pairs, const sctl::Long *d_held, long n_boxes, BoxStatusOutputs &out) {
     const std::size_t bytes = (n_boxes + 1) * sizeof(sctl::Long);
-    auto *const d_pos = static_cast<sctl::Long *>(dmk::cuda_helpers::pool_alloc(bytes, 0));
+    auto *const d_pos = static_cast<sctl::Long *>(dmk::gpu::helpers::pool_alloc(bytes, 0));
     DMK_CHECK_CUDA(cudaMemcpyAsync(d_pos, d_held, n_boxes * sizeof(sctl::Long), cudaMemcpyDeviceToDevice, 0));
     PoolAlloc alloc;
     thrust::exclusive_scan(policy(alloc), d_pos, d_pos + n_boxes + 1, d_pos);
     k_node_status_global<Real><<<(n_boxes + BLOCK - 1) / BLOCK, BLOCK>>>(d_pairs, d_pos, n_boxes, out.d_is_global_leaf,
                                                                          out.d_src_counts_global);
-    dmk::cuda_helpers::pool_free(d_pos);
+    dmk::gpu::helpers::pool_free(d_pos);
 }
 
 void proxy_offsets(const sctl::Long *d_cnt, long n_boxes, long *d_off) {
@@ -1130,4 +1130,4 @@ template void node_status_local<double, 3>(const BoxStatusInputs<3> &, const Box
 template void node_status_global<float>(const float *, const sctl::Long *, long, BoxStatusOutputs &);
 template void node_status_global<double>(const double *, const sctl::Long *, long, BoxStatusOutputs &);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

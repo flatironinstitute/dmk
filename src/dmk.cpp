@@ -36,8 +36,8 @@
 using pdmk_tree_variant =
     std::variant<std::unique_ptr<dmk::DMKPtTree<float, 2>>, std::unique_ptr<dmk::DMKPtTree<float, 3>>,
                  std::unique_ptr<dmk::DMKPtTree<double, 2>>, std::unique_ptr<dmk::DMKPtTree<double, 3>>,
-                 std::unique_ptr<dmk::cuda::pt::Tree<float, 2>>, std::unique_ptr<dmk::cuda::pt::Tree<float, 3>>,
-                 std::unique_ptr<dmk::cuda::pt::Tree<double, 2>>, std::unique_ptr<dmk::cuda::pt::Tree<double, 3>>>;
+                 std::unique_ptr<dmk::gpu::pt::Tree<float, 2>>, std::unique_ptr<dmk::gpu::pt::Tree<float, 3>>,
+                 std::unique_ptr<dmk::gpu::pt::Tree<double, 2>>, std::unique_ptr<dmk::gpu::pt::Tree<double, 3>>>;
 #else
 using pdmk_tree_variant =
     std::variant<std::unique_ptr<dmk::DMKPtTree<float, 2>>, std::unique_ptr<dmk::DMKPtTree<float, 3>>,
@@ -196,7 +196,7 @@ void validate_create_args(dmk_communicator comm, const pdmk_params &params, int 
         if (params.use_periodic && !scalar_kernel)
             fail("eval_path=GPU does not support periodic boundary conditions for kernel " +
                  std::string(util::to_string(params.kernel)));
-        dmk::cuda::pt::bind_gpu_device(params.gpu_device_id);
+        dmk::gpu::pt::bind_gpu_device(params.gpu_device_id);
 #endif
     } else if (params.eval_path != DMK_EVAL_PATH_CPU) {
         fail("Invalid eval_path: " + std::to_string(int(params.eval_path)));
@@ -280,7 +280,7 @@ void validate_esp_args(dmk_communicator comm, const pdmk_esp_params &params) {
 #else
         if (params.n_dim != 3)
             fail("ESP eval_path=GPU is only supported in 3D");
-        dmk::cuda::pt::bind_gpu_device(params.gpu_device_id);
+        dmk::gpu::pt::bind_gpu_device(params.gpu_device_id);
 #endif
     } else if (params.eval_path != DMK_EVAL_PATH_CPU) {
         fail("Invalid eval_path: " + std::to_string(int(params.eval_path)));
@@ -328,7 +328,7 @@ void validate_direct_args(const pdmk_params &params, int n_src, const Real *r_sr
 #ifndef DMK_GPU_OFFLOAD
         fail("eval_path=GPU requires the library to be built with -DDMK_GPU_OFFLOAD=ON");
 #else
-        dmk::cuda::pt::bind_gpu_device(params.gpu_device_id);
+        dmk::gpu::pt::bind_gpu_device(params.gpu_device_id);
 #endif
     } else if (params.eval_path != DMK_EVAL_PATH_CPU) {
         fail("Invalid eval_path: " + std::to_string(int(params.eval_path)));
@@ -417,8 +417,8 @@ void pdmk_direct(dmk_communicator comm, const pdmk_params &params, int n_src, co
 #ifdef DMK_GPU_OFFLOAD
         if (params.eval_path == DMK_EVAL_PATH_GPU) {
             const ScopedSingleThread thread_scope;
-            cuda_helpers::ScopedDevice device_scope(params.gpu_device_id);
-            cuda::direct_freespace<Real>(params, eval, n_src_global, r_global, charge_global, normal_global, n, r, pot);
+            gpu::helpers::ScopedDevice device_scope(params.gpu_device_id);
+            gpu::direct_freespace<Real>(params, eval, n_src_global, r_global, charge_global, normal_global, n, r, pot);
             return;
         }
 #endif
@@ -467,7 +467,7 @@ void pdmk(dmk_communicator comm, const pdmk_params &params, int n_src, const T *
 #ifdef DMK_GPU_OFFLOAD
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
         const ScopedSingleThread thread_scope;
-        cuda::pt::Tree<T, DIM> tree(sctl_comm, params, r_src_vec, charge_vec, normal_vec, r_trg_vec);
+        gpu::pt::Tree<T, DIM> tree(sctl_comm, params, r_src_vec, charge_vec, normal_vec, r_trg_vec);
         tree.eval();
         tree.desort_potentials(pot_src, pot_trg);
     } else
@@ -1797,10 +1797,10 @@ inline pdmk_tree pdmk_tree_create(dmk_communicator comm, const pdmk_params &para
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
         const ScopedSingleThread thread_scope;
         if (params.n_dim == 2)
-            return new pdmk_tree_impl{pdmk_tree_variant(std::make_unique<dmk::cuda::pt::Tree<Real, 2>>(
+            return new pdmk_tree_impl{pdmk_tree_variant(std::make_unique<dmk::gpu::pt::Tree<Real, 2>>(
                                           sctl_comm, params, r_src_vec, charge_vec, normal_vec, r_trg_vec)),
                                       n_src, n_trg, params};
-        return new pdmk_tree_impl{pdmk_tree_variant(std::make_unique<dmk::cuda::pt::Tree<Real, 3>>(
+        return new pdmk_tree_impl{pdmk_tree_variant(std::make_unique<dmk::gpu::pt::Tree<Real, 3>>(
                                       sctl_comm, params, r_src_vec, charge_vec, normal_vec, r_trg_vec)),
                                   n_src, n_trg, params};
     }
@@ -1825,8 +1825,8 @@ inline void pdmk_tree_eval(pdmk_tree tree, Real *pot_src, Real *pot_trg) {
             constexpr bool is_cpu = std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 2>>> ||
                                     std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 3>>>;
 #ifdef DMK_GPU_OFFLOAD
-            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 2>>> ||
-                                    std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 3>>>;
+            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::gpu::pt::Tree<Real, 2>>> ||
+                                    std::is_same_v<TreeType, std::unique_ptr<dmk::gpu::pt::Tree<Real, 3>>>;
 #else
             constexpr bool is_gpu = false;
 #endif
@@ -1853,8 +1853,8 @@ inline void pdmk_tree_update_charges(pdmk_tree tree, const Real *charge, const R
             constexpr bool is_cpu = std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 2>>> ||
                                     std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 3>>>;
 #ifdef DMK_GPU_OFFLOAD
-            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 2>>> ||
-                                    std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 3>>>;
+            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::gpu::pt::Tree<Real, 2>>> ||
+                                    std::is_same_v<TreeType, std::unique_ptr<dmk::gpu::pt::Tree<Real, 3>>>;
 #else
             constexpr bool is_gpu = false;
 #endif
@@ -1886,8 +1886,8 @@ inline void pdmk_tree_update_points(pdmk_tree tree, int n_src, const Real *r_src
             constexpr bool is_cpu = std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 2>>> ||
                                     std::is_same_v<TreeType, std::unique_ptr<dmk::DMKPtTree<Real, 3>>>;
 #ifdef DMK_GPU_OFFLOAD
-            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 2>>> ||
-                                    std::is_same_v<TreeType, std::unique_ptr<dmk::cuda::pt::Tree<Real, 3>>>;
+            constexpr bool is_gpu = std::is_same_v<TreeType, std::unique_ptr<dmk::gpu::pt::Tree<Real, 2>>> ||
+                                    std::is_same_v<TreeType, std::unique_ptr<dmk::gpu::pt::Tree<Real, 3>>>;
 #else
             constexpr bool is_gpu = false;
 #endif
@@ -1977,8 +1977,8 @@ pdmk_esp_plan esp_plan_create_impl(pdmk_esp_params params) {
 
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
 #ifdef DMK_GPU_OFFLOAD
-        dmk::cuda::pt::bind_gpu_device(params.gpu_device_id);
-        cuda_helpers::ScopedDevice device_scope(params.gpu_device_id);
+        dmk::gpu::pt::bind_gpu_device(params.gpu_device_id);
+        gpu::helpers::ScopedDevice device_scope(params.gpu_device_id);
         esp_report_inert_gpu_tuning(params);
         impl->gpu.reset(
             dmk::esp_create_gpu_plan<Real>(plan.get(), esp_gpu_strategy(params), esp_gpu_sort_mode(params)));
@@ -2013,7 +2013,7 @@ inline void pdmk_esp_eval_impl(pdmk_esp_plan plan, int n, const Real *r_src, con
                     throw api_error(DMK_ERR_INVALID_ARGUMENT, "ESP Stresslet requires a non-null normal array");
 #ifdef DMK_GPU_OFFLOAD
                 if (impl->gpu) {
-                    cuda_helpers::ScopedDevice device_scope(impl->gpu_device_id);
+                    gpu::helpers::ScopedDevice device_scope(impl->gpu_device_id);
                     esp_copy_result<Real>(dmk::esp_eval_gpu(impl->gpu.get(), n, r_src, charges, normal), n, pot_src);
                     return;
                 }
@@ -2057,7 +2057,7 @@ const char *pdmk_last_error_message(void) { return dmk::last_error_message(); }
 dmk_error pdmk_empty_cache(void) {
     return dmk::dmk_guard([] {
 #ifdef DMK_GPU_OFFLOAD
-        dmk::cuda_helpers::pool_release_idle();
+        dmk::gpu::helpers::pool_release_idle();
 #endif
     });
 }

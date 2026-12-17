@@ -8,8 +8,8 @@
 
 #include <dmk/cuda/shift_pw_kernelargs.hpp>
 
-using dmk::cuda::ShiftPwArgs;
-using dmk::cuda::ShiftPwHalo;
+using dmk::gpu::ShiftPwArgs;
+using dmk::gpu::ShiftPwHalo;
 
 template <typename Real>
 struct alignas(2 * sizeof(Real)) complx {

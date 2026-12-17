@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct DirectByBoxArgs {
@@ -47,4 +47,4 @@ struct DirectByBoxArgs {
     unsigned long long *cull_stats = nullptr;
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

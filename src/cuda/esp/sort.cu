@@ -12,7 +12,7 @@
 #include <thrust/sort.h>
 #include <thrust/transform_reduce.h>
 
-namespace dmk::cuda::esp {
+namespace dmk::gpu::esp {
 namespace {
 
 // Functors rather than lambdas: avoids depending on extended-lambda support.
@@ -61,4 +61,4 @@ int max_cell_population(const int *cell_start, int ncells, cudaStream_t stream) 
                                     CellPopulation{cell_start}, 0, thrust::maximum<int>());
 }
 
-} // namespace dmk::cuda::esp
+} // namespace dmk::gpu::esp

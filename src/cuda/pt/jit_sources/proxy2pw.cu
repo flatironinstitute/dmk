@@ -12,7 +12,7 @@
 
 #include <dmk/cuda/proxy2pw_kernelargs.hpp>
 
-using dmk::cuda::Proxy2PwArgs;
+using dmk::gpu::Proxy2PwArgs;
 
 template <typename Real>
 struct alignas(2 * sizeof(Real)) p2pw_complex {

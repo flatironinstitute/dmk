@@ -13,7 +13,7 @@
 #include "sctl/morton.hpp" // for Morton
 #include "sctl/morton.txx"
 
-namespace dmk::cuda::device_tree {
+namespace dmk::gpu::device_tree {
 
 using sctl::Comm;
 using sctl::Integer;
@@ -99,4 +99,4 @@ class PtTree {
     Impl *p_ = nullptr;
 };
 
-} // namespace dmk::cuda::device_tree
+} // namespace dmk::gpu::device_tree

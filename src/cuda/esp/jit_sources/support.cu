@@ -12,12 +12,12 @@ template <> struct ComplexFor<double> { using type = DmkDouble2; };
 template <class T> using ComplexT = typename ComplexFor<T>::type;
 
 using Complex = ComplexT<Real>;
-using EspSupportArgs = dmk::cuda::EspSupportArgs<Real, Complex>;
+using EspSupportArgs = dmk::gpu::EspSupportArgs<Real, Complex>;
 
-using dmk::cuda::kEspBins;
-using dmk::cuda::kEspNbuckets;
-using dmk::cuda::kMortonBits;
-using dmk::cuda::kMortonBuckets;
+using dmk::gpu::kEspBins;
+using dmk::gpu::kEspNbuckets;
+using dmk::gpu::kMortonBits;
+using dmk::gpu::kMortonBuckets;
 
 // Flat (cell, spatial-bin) composite key: sorting by it clusters particles within each cell.
 

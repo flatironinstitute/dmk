@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 namespace {
 
@@ -151,4 +151,4 @@ CompiledBinary JitCompiler::compile(const std::string &source, const std::string
 }
 
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

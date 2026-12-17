@@ -1007,7 +1007,7 @@ void run_dmk_benchmark(Config cfg) {
     const Real *r_src = pb.r_src.data(), *r_trg = pb.with_trg ? pb.r_trg.data() : nullptr;
     const Real *charges = pb.charges.data(), *normals = pb.normals.data();
 #ifdef DMK_GPU_OFFLOAD
-    dmk::cuda_helpers::DeviceBuffer<Real> d_r_src, d_r_trg, d_charges, d_normals;
+    dmk::gpu::helpers::DeviceBuffer<Real> d_r_src, d_r_trg, d_charges, d_normals;
     if (cfg.device_arrays) {
         pb.params.memory_space = DMK_MEMORY_DEVICE;
         d_r_src.upload(pb.r_src.data(), pb.r_src.size());
@@ -1162,7 +1162,7 @@ void run_dmk_benchmark(Config cfg) {
     PotBuffers<Real> pot(cfg, pb);
     Real *pot_src = pot.src.data(), *pot_trg = pb.n_trg_per_rank > 0 ? pot.trg.data() : nullptr;
 #ifdef DMK_GPU_OFFLOAD
-    dmk::cuda_helpers::DeviceBuffer<Real> d_pot_src, d_pot_trg;
+    dmk::gpu::helpers::DeviceBuffer<Real> d_pot_src, d_pot_trg;
     if (cfg.device_arrays) {
         d_pot_src.resize(pot.src.size());
         d_pot_trg.resize(pot.trg.size());

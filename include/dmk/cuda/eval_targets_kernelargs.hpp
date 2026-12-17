@@ -1,7 +1,7 @@
 #ifndef DMK_CUDA_EVAL_TARGETS_KERNELARGS_HPP
 #define DMK_CUDA_EVAL_TARGETS_KERNELARGS_HPP
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct EvalTargetsArgs {
@@ -26,6 +26,6 @@ struct EvalTargetsArgs {
     const long *pot_offsets = nullptr; // [n_boxes]
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu
 
 #endif // DMK_CUDA_EVAL_TARGETS_KERNELARGS_HPP

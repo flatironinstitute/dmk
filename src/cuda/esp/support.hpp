@@ -5,7 +5,7 @@
 
 #include <dmk/cuda/esp_support_kernelargs.hpp>
 
-namespace dmk::cuda::esp {
+namespace dmk::gpu::esp {
 
 // Must match the dispatch in esp/support.cu.
 enum : int {
@@ -48,4 +48,4 @@ void scatter_gpu(GpuState &gpu, int n, int out_dim, const int *d_orig, const Rea
 
 void report_prune_stats(GpuState &gpu, const unsigned long long *d_prune_stats);
 
-} // namespace dmk::cuda::esp
+} // namespace dmk::gpu::esp

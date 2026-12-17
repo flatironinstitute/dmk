@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct TensorprodArgs {
@@ -41,4 +41,4 @@ struct TensorprodArgs {
     long scratch_stride = 0; // reals
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

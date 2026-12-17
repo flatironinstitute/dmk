@@ -4,7 +4,7 @@
 
 #include <hip/hip_runtime.h>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
     using Module = hipModule_t;
     using Function = hipFunction_t;
     using Stream = hipStream_t;
@@ -15,7 +15,7 @@ namespace dmk::cuda::jit {
 #include <cuda.h>
 #include <cuda_runtime.h>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
     using Module = CUmodule;
     using Function = CUfunction;
     using Stream = cudaStream_t;
@@ -29,7 +29,7 @@ namespace dmk::cuda::jit {
 #include <utility>
 #include "jit_types.hpp"
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 class JitKernel {
   public:
@@ -75,4 +75,4 @@ class JitKernel {
     void unload() noexcept;
 };
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

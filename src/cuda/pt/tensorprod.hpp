@@ -12,14 +12,14 @@
 #include <cuda_runtime.h>
 #include <dmk/cuda/tensorprod_kernelargs.hpp>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 template <typename Real>
-void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
+void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
                        bool tune_here, long tune_blocks);
 
 template <typename Real>
-void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
+void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
                           bool tune_here, long tune_blocks);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

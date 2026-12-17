@@ -2,7 +2,7 @@
 
 #include "jit_types.hpp"
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 class JitCompiler {
   public:
@@ -15,4 +15,4 @@ class JitCompiler {
 /// total exceeds elapsed wall whenever a matrix was built in parallel.
 void report_jit_compiles();
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

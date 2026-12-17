@@ -11,12 +11,12 @@
 #include <cuda_runtime.h>
 #include <dmk/cuda/proxy2pw_kernelargs.hpp>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 // `variant` separates the autotune entry of the single-box windowed root from
 // the many-box per-level batch (see launch_pw2proxy).
 template <typename Real>
-void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStream_t stream,
+void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, cudaStream_t stream,
                      std::string_view variant = "");
 
 // Smallest shared footprint the tuning space can reach. Fusing the Stokeslet projector needs one
@@ -24,4 +24,4 @@ void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStr
 // leaves the multiply as its own pass.
 std::size_t proxy2pw_min_shared_bytes(int n_order, int n_pw, int ff2_copies, std::size_t sizeof_real);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

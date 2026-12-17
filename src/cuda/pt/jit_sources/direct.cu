@@ -200,7 +200,7 @@ __device__ __forceinline__ void n3l_batch(const E &evaluator, Real *stg, const l
 }
 
 template <typename Eval, int TILE, int TARGETS, int PREFILTER, int CULL_TILE>
-__device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real> a) {
+__device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> a) {
     static_assert(TARGETS > 0, "TARGETS_PER_THREAD must be positive");
     static_assert(TARGETS <= 4, "TARGETS_PER_THREAD must be at most 4");
     static_assert(CULL_TILE > 0 && CULL_TILE <= 32 && (32 % CULL_TILE) == 0,
@@ -826,7 +826,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::cuda::DirectByBoxArgs<Real>
 }
 
 using Evaluator = DMK_DIRECT_EVALUATOR;
-using DirectArgs = dmk::cuda::DirectByBoxArgs<Real>;
+using DirectArgs = dmk::gpu::DirectByBoxArgs<Real>;
 
 // KERNEL_START
 

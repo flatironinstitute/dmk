@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -36,7 +36,7 @@ std::size_t eval_shared_bytes(int dim, int n_order, std::size_t sizeof_real) {
 }
 
 template <typename Real, int DIM>
-void launch_eval_side(JitCache &cache, dmk::cuda::EvalTargetsArgs<Real> args, int eval_level, int n_charge_dim,
+void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int eval_level, int n_charge_dim,
                       cudaStream_t stream) {
     if (args.n_eval_boxes == 0)
         return;
@@ -104,7 +104,7 @@ void eval_targets(State<Real, DIM> &s, cudaStream_t stream) {
 
     static JitCache eval_cache;
 
-    dmk::cuda::EvalTargetsArgs<Real> args;
+    dmk::gpu::EvalTargetsArgs<Real> args;
     args.n_eval_boxes = w.n_eval_boxes;
     args.n_order = f.n_order;
     args.eval_targets_box_list = w.d_eval_targets_box_list.data();
@@ -138,4 +138,4 @@ template void eval_targets<float, 3>(State<float, 3> &, cudaStream_t);
 template void eval_targets<double, 2>(State<double, 2> &, cudaStream_t);
 template void eval_targets<double, 3>(State<double, 3> &, cudaStream_t);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

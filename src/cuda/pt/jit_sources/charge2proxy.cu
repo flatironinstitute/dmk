@@ -143,7 +143,7 @@ __device__ inline void chebyshev_fill_strided(Real x, Real *out, int n, int stri
 
 // KERNEL_START
 
-extern "C" __global__ void PtCharge2ProxyKernel(dmk::cuda::Charge2ProxyArgs<Real> a,
+extern "C" __global__ void PtCharge2ProxyKernel(dmk::gpu::Charge2ProxyArgs<Real> a,
                                                  const int *__restrict__ group_perm) {
     constexpr int S_VEC = 2;
     constexpr int LD = CHUNK + S_VEC;

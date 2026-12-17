@@ -10,7 +10,7 @@
 
 #include <dmk/cuda/pt/state.hpp>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 /// Near-field (direct) residual. Writes the sorted-order source and target
 /// potentials into `state.outputs.d_pot_direct_{src,trg}` on `stream`.
@@ -45,4 +45,4 @@ void eval_targets(State<Real, DIM> &state, cudaStream_t stream);
 template <typename Real, int DIM>
 void self_correction(State<Real, DIM> &state, cudaStream_t stream);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

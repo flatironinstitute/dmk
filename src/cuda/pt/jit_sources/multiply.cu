@@ -8,10 +8,10 @@
 
 #include <dmk/cuda/multiply_kernelft_kernelargs.hpp>
 
-using dmk::cuda::MultiplyCd2pArgs;
-using dmk::cuda::MultiplyLaplaceDipole3DArgs;
-using dmk::cuda::MultiplyStokeslet3DArgs;
-using dmk::cuda::MultiplyStresslet3DArgs;
+using dmk::gpu::MultiplyCd2pArgs;
+using dmk::gpu::MultiplyLaplaceDipole3DArgs;
+using dmk::gpu::MultiplyStokeslet3DArgs;
+using dmk::gpu::MultiplyStresslet3DArgs;
 
 __device__ __forceinline__ void MultiplyCd2pBody(MultiplyCd2pArgs<Real> a, int box_idx) {
     if (box_idx >= a.n_boxes_at_level)

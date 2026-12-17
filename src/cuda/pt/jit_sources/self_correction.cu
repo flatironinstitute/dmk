@@ -4,7 +4,7 @@
 
 #include <dmk/cuda/self_correction_kernelargs.hpp>
 
-using dmk::cuda::SelfCorrectionArgs;
+using dmk::gpu::SelfCorrectionArgs;
 
 // KERNEL_START
 

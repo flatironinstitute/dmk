@@ -146,9 +146,9 @@ struct YukawaFreeEvaluator2D {
             return;
         const Real Rinv = Real{1} / sqrt(R2);
         const Real arg = lambda * (R2 * Rinv);
-        vt[0] = fma(dmk::cuda::bessel::k0(arg), vs[0], vt[0]);
+        vt[0] = fma(dmk::gpu::bessel::k0(arg), vs[0], vt[0]);
         if constexpr (KERNEL_OUTPUT_DIM > 1) {
-            const Real g = -lambda * vs[0] * dmk::cuda::bessel::k1(arg) * Rinv;
+            const Real g = -lambda * vs[0] * dmk::gpu::bessel::k1(arg) * Rinv;
 #pragma unroll
             for (int i = 0; i < 2; ++i)
                 vt[1 + i] = fma(dX[i], g, vt[1 + i]);
@@ -257,7 +257,7 @@ struct StressletFreeEvaluator3D {
 // SPLIT slice of every chunk. The target loop bound is uniform across the block, so a thread with
 // no target still reaches every __syncthreads.
 template <typename Eval, int TILE, int SPLIT>
-__device__ __forceinline__ void DirectFreespaceBody(dmk::cuda::DirectFreespaceArgs<Real> a) {
+__device__ __forceinline__ void DirectFreespaceBody(dmk::gpu::DirectFreespaceArgs<Real> a) {
     constexpr int DIM = Eval::SPATIAL_DIM;
     constexpr int KID = Eval::KERNEL_INPUT_DIM;
     constexpr int KOD = Eval::KERNEL_OUTPUT_DIM;
@@ -387,7 +387,7 @@ __device__ __forceinline__ void DirectFreespaceBody(dmk::cuda::DirectFreespaceAr
 }
 
 using Evaluator = DMK_DIRECT_EVALUATOR;
-using DirectArgs = dmk::cuda::DirectFreespaceArgs<Real>;
+using DirectArgs = dmk::gpu::DirectFreespaceArgs<Real>;
 
 // KERNEL_START
 

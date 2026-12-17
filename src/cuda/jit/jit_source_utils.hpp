@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 struct SplitSource {
     std::string header;
@@ -56,4 +56,4 @@ std::size_t jit_source_hash(std::string_view filename);
 /// so a tune key depending on header code must fold this in too. Throws on an unknown name.
 std::size_t jit_header_hash(std::string_view header_name);
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

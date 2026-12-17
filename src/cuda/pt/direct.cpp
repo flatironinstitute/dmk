@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -187,12 +187,12 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     static unsigned long long *d_cull_stats = nullptr;
     if (prefilter_stats && !d_cull_stats)
         d_cull_stats = static_cast<unsigned long long *>(
-            cuda_helpers::pool_alloc(kCullStats * sizeof(unsigned long long), stream));
+            helpers::pool_alloc(kCullStats * sizeof(unsigned long long), stream));
     if (prefilter_stats)
         DMK_CHECK_CUDA(cudaMemsetAsync(d_cull_stats, 0, kCullStats * sizeof(unsigned long long), stream));
 
     // Common args; the src/trg sides differ only in the target/pot fields.
-    dmk::cuda::DirectByBoxArgs<Real> base;
+    dmk::gpu::DirectByBoxArgs<Real> base;
     base.n_work = n_work;
     base.nlist1_stride = s.topology.nlist1_stride;
     base.thresh2 = Real{1e-30};
@@ -216,14 +216,14 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         base.normal_offsets = s.particles.d_normal_offsets.data();
     }
 
-    dmk::cuda::DirectByBoxArgs<Real> a_src = base;
+    dmk::gpu::DirectByBoxArgs<Real> a_src = base;
     a_src.r_target_flat = s.particles.d_r_src_owned.data();
     a_src.r_target_offsets = s.particles.d_r_src_offsets_owned.data();
     a_src.target_counts = s.particles.d_src_counts_owned.data();
     a_src.pot_flat = s.outputs.d_pot_direct_src.data();
     a_src.pot_offsets = s.outputs.d_pot_src_offsets.data();
 
-    dmk::cuda::DirectByBoxArgs<Real> a_trg = base;
+    dmk::gpu::DirectByBoxArgs<Real> a_trg = base;
     a_trg.r_target_flat = s.particles.d_r_trg.data();
     a_trg.r_target_offsets = s.particles.d_r_trg_offsets.data();
     a_trg.target_counts = s.particles.d_trg_counts.data();
@@ -235,7 +235,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     static std::map<std::string, std::pair<std::shared_ptr<jit::JitKernel>, TuningParams>> plans;
 
     auto launch_with = [&](const std::shared_ptr<jit::JitKernel> &kernel, const TuningParams &config,
-                           const dmk::cuda::DirectByBoxArgs<Real> &args, cudaStream_t st) {
+                           const dmk::gpu::DirectByBoxArgs<Real> &args, cudaStream_t st) {
         if (args.n_work == 0)
             return;
         // N3L adds into its targets from other blocks, so the output starts from zero. Only the
@@ -254,7 +254,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     // the tuning launch, so its pot buffer must match that level's output dim. One
     // coefficient pack serves both levels: beta carries the gradient bandlimiting, so
     // the gradient is the analytic derivative of the same polynomial.
-    auto resolve = [&](int eval_level, long occupancy_octave, const dmk::cuda::DirectByBoxArgs<Real> &bench_args,
+    auto resolve = [&](int eval_level, long occupancy_octave, const dmk::gpu::DirectByBoxArgs<Real> &bench_args,
                        bool n3l_ok) -> std::pair<std::shared_ptr<jit::JitKernel>, TuningParams> {
         // Shape-only: the tuning optimum (and the persistent JSON key) depends on
         // launch geometry, not on the coefficient values.
@@ -442,4 +442,4 @@ template void direct<float, 3>(State<float, 3> &, cudaStream_t);
 template void direct<double, 2>(State<double, 2> &, cudaStream_t);
 template void direct<double, 3>(State<double, 3> &, cudaStream_t);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

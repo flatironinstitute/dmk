@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <cuda/runtime.hpp>
 #include <cuda/jit/jit_cache.hpp>
 #include <cuda/jit/jit_compiler.hpp>
 #include <cuda/jit/jit_kernel.hpp>
@@ -10,8 +11,8 @@
 #include <memory>
 
 namespace {
-
-using namespace dmk::cuda::jit;
+using namespace dmk::gpu;
+using namespace dmk::gpu::jit;
 
 constexpr char kernel_name[] = "PtSelfCorrectionKernel";
 
@@ -49,13 +50,8 @@ TEST_CASE_TEMPLATE("[NVRTC] self-correction falls back to PTX for a virtual arch
 // Keep the offline compiler cases available on hosts without a GPU.
 bool no_device() {
     int count = 0;
-#ifdef DMK_TEST_HIP
-    const auto status = hipGetDeviceCount(&count);
-    return status == hipErrorNoDevice || (status == hipSuccess && count == 0);
-#else
-    const auto status = cudaGetDeviceCount(&count);
-    return status == cudaErrorNoDevice || (status == cudaSuccess && count == 0);
-#endif
+    const auto status = gpuGetDeviceCount(&count);
+    return status == gpuErrorNoDevice || (status == gpuSuccess && count == 0);
 }
 
 TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest::skip(no_device()), Real, float, double) {
@@ -74,18 +70,12 @@ TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest
         Real potential[2] = {10, 1};
     } host;
 
-    void *ptr = nullptr;
-#ifdef DMK_TEST_HIP
-    REQUIRE(hipMalloc(&ptr, sizeof(host)) == hipSuccess);
-    std::unique_ptr<Data, decltype(&hipFree)> device(static_cast<Data *>(ptr), hipFree);
-    REQUIRE(hipMemcpy(ptr, &host, sizeof(host), hipMemcpyHostToDevice) == hipSuccess);
-#else
-    REQUIRE(cudaMalloc(&ptr, sizeof(host)) == cudaSuccess);
-    std::unique_ptr<Data, decltype(&cudaFree)> device(static_cast<Data *>(ptr), cudaFree);
-    REQUIRE(cudaMemcpy(ptr, &host, sizeof(host), cudaMemcpyHostToDevice) == cudaSuccess);
-#endif
+    Data *ptr = nullptr;
+    REQUIRE(gpuMalloc(&ptr, sizeof(host)) == gpuSuccess);
+    std::unique_ptr<Data, decltype(&gpuFree)> device(ptr, gpuFree);
+    REQUIRE(gpuMemcpy(ptr, &host, sizeof(host), gpuMemcpyHostToDevice) == gpuSuccess);
 
-    dmk::cuda::SelfCorrectionArgs<Real> args{
+    dmk::gpu::SelfCorrectionArgs<Real> args{
         .direct_work = &device->box,
         .correction_factors = &device->factor,
         .src_counts = &device->count,
@@ -101,13 +91,9 @@ TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest
     JitKernel kernel(binary, kernel_name);
     kernel.launch(dim3(1), dim3(128), 0, nullptr, args);
 
-#ifdef DMK_TEST_HIP
-    REQUIRE(hipDeviceSynchronize() == hipSuccess);
-    REQUIRE(hipMemcpy(&host, ptr, sizeof(host), hipMemcpyDeviceToHost) == hipSuccess);
-#else
-    REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
-    REQUIRE(cudaMemcpy(&host, ptr, sizeof(host), cudaMemcpyDeviceToHost) == cudaSuccess);
-#endif
+    REQUIRE(gpuDeviceSynchronize() == gpuSuccess);
+    REQUIRE(gpuMemcpy(&host, ptr, sizeof(host), gpuMemcpyDeviceToHost) == gpuSuccess);
+
     CHECK(host.potential[0] == Real{4}); // 10 - 2 * 3
     CHECK(host.potential[1] == Real{5}); // 1 - 2 * (-2)
 }

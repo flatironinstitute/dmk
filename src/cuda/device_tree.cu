@@ -8,7 +8,7 @@
 
 #include <thrust/device_ptr.h>
 
-namespace dmk::cuda::device_tree {
+namespace dmk::gpu::device_tree {
 
 namespace detail_deviceTree {
 
@@ -158,4 +158,4 @@ template class PtTree<float, 3>;
 template class PtTree<double, 2>;
 template class PtTree<double, 3>;
 
-} // namespace dmk::cuda::device_tree
+} // namespace dmk::gpu::device_tree

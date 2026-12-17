@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-namespace dmk::cuda_helpers {
+namespace dmk::gpu::helpers {
 
 #define DMK_CHECK_CUDA(expr)                                                                                           \
     do {                                                                                                               \
@@ -522,6 +522,6 @@ inline void dump_device_buffer_to_file(const std::string &filepath, const T *d_p
     fout.write(reinterpret_cast<const char *>(host.data()), n * sizeof(T));
 }
 
-} // namespace dmk::cuda_helpers
+} // namespace dmk::gpu::helpers
 
 #endif // DMK_CUDA_HELPERS_HPP

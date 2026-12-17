@@ -1,7 +1,7 @@
 #ifndef DMK_CUDA_MULTIPLY_KERNELFT_KERNELARGS_HPP
 #define DMK_CUDA_MULTIPLY_KERNELFT_KERNELARGS_HPP
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct MultiplyCd2pArgs {
@@ -75,6 +75,6 @@ struct MultiplyLaplaceDipole3DArgs {
     long dst_stride_complex = 0;
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu
 
 #endif // DMK_CUDA_MULTIPLY_KERNELFT_KERNELARGS_HPP

@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 namespace {
 
@@ -144,4 +144,4 @@ TuningParams autotune_config(const std::string &tune_key, const std::string &ker
     return decision.params;
 }
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

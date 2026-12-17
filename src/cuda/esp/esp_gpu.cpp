@@ -69,7 +69,7 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     gpu->stream = esp_stream();
 
     const long long ntot = (long long)nf * nf * nf;
-    gpu->d_scaling_coeffs = cuda_helpers::pool_alloc(ntot * real_sz, gpu->stream);
+    gpu->d_scaling_coeffs = dmk::gpu::helpers::pool_alloc(ntot * real_sz, gpu->stream);
     if (use_float) {
         std::vector<float> h_scaling_coeffs_f(ntot);
         for (long long i = 0; i < ntot; ++i)
@@ -82,8 +82,8 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     // One grid per spread channel and one per output component; the Stresslet needs 9 + 3.
     const KernelDims dims = kernel_dims(cfg.kernel, eval_type);
     gpu->dims = dims;
-    gpu->d_b = cuda_helpers::pool_alloc(std::size_t(dims.n_channels) * ntot * complex_sz, gpu->stream);
-    gpu->d_u_hat = cuda_helpers::pool_alloc(std::size_t(dims.out_dim) * ntot * complex_sz, gpu->stream);
+    gpu->d_b = dmk::gpu::helpers::pool_alloc(std::size_t(dims.n_channels) * ntot * complex_sz, gpu->stream);
+    gpu->d_u_hat = dmk::gpu::helpers::pool_alloc(std::size_t(dims.out_dim) * ntot * complex_sz, gpu->stream);
 
     // cuFFT's work area comes from the pool too, rather than from its own cudaMalloc.
     if (cufftCreate(&gpu->fft_plan) != CUFFT_SUCCESS)
@@ -93,7 +93,7 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     std::size_t fft_work = 0;
     if (cufftMakePlan3d(gpu->fft_plan, nf, nf, nf, use_float ? CUFFT_C2C : CUFFT_Z2Z, &fft_work) != CUFFT_SUCCESS)
         throw std::runtime_error("GpuState: cufftMakePlan3d failed");
-    gpu->d_fft_work = cuda_helpers::pool_alloc(fft_work, gpu->stream);
+    gpu->d_fft_work = dmk::gpu::helpers::pool_alloc(fft_work, gpu->stream);
     cufftSetWorkArea(gpu->fft_plan, gpu->d_fft_work);
     cufftSetStream(gpu->fft_plan, gpu->stream);
 
@@ -163,8 +163,8 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
                 }
             }
         }
-        gpu->d_nbc_tab = static_cast<int *>(cuda_helpers::pool_alloc(ntab * sizeof(int), gpu->stream));
-        gpu->d_off_tab = cuda_helpers::pool_alloc(ntab * real_sz, gpu->stream);
+        gpu->d_nbc_tab = static_cast<int *>(dmk::gpu::helpers::pool_alloc(ntab * sizeof(int), gpu->stream));
+        gpu->d_off_tab = dmk::gpu::helpers::pool_alloc(ntab * real_sz, gpu->stream);
         // Blocking: the host tables are locals about to go out of scope.
         cudaMemcpy(gpu->d_nbc_tab, h_nbc_tab.data(), ntab * sizeof(int), cudaMemcpyHostToDevice);
         if (use_float) {
@@ -180,7 +180,7 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     // Cell-list CSR boundaries: size is fixed by nc, so allocate once and overwrite each call.
     {
         const long long ncells = (long long)gpu->nc * gpu->nc * gpu->nc;
-        gpu->d_cell_start = static_cast<int *>(cuda_helpers::pool_alloc((ncells + 1) * sizeof(int), gpu->stream));
+        gpu->d_cell_start = static_cast<int *>(dmk::gpu::helpers::pool_alloc((ncells + 1) * sizeof(int), gpu->stream));
     }
 
     return gpu;
@@ -233,11 +233,11 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
                                      " failed, err=" + std::to_string(r));
     };
     const auto normalize = [&](ComplexT<Real> *buf) {
-        cuda::EspSupportArgs<Real, ComplexT<Real>> a;
+        dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
         a.ntot = static_cast<int>(ntot);
         a.inv_ntot = Real(1) / Real(ntot);
         a.grid = buf;
-        cuda::esp::launch_stage<Real>(cuda::esp::kEspStageNormalize, static_cast<int>(ntot), a, gpu.stream);
+        dmk::gpu::esp::launch_stage<Real>(dmk::gpu::esp::kEspStageNormalize, static_cast<int>(ntot), a, gpu.stream);
     };
 
     // Step 1: spread each channel onto its own grid. setpts binds once for all of them.
@@ -277,7 +277,7 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
     // Step 3: the per-mode projector, n_channels spectra -> out_dim spectra.
     {
         NvtxRange range("long_range/project");
-        cuda::EspSupportArgs<Real, ComplexT<Real>> a;
+        dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
         a.ntot = static_cast<int>(ntot);
         a.nf = gpu.nf;
         a.out_dim = odim;
@@ -286,8 +286,8 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
         a.scaling_coeffs = d_scaling_coeffs;
         a.chan_in = d_b;
         a.chan_out = d_u_hat;
-        cuda::esp::launch_stage<Real>(cuda::esp::kEspStageProject, static_cast<int>(ntot), a, gpu.stream,
-                                      cuda::esp::esp_projector_for(gpu.kernel));
+        dmk::gpu::esp::launch_stage<Real>(dmk::gpu::esp::kEspStageProject, static_cast<int>(ntot), a, gpu.stream,
+                                      dmk::gpu::esp::esp_projector_for(gpu.kernel));
     }
 
     // Step 4: inverse FFT + normalize each output component, in place.
@@ -319,11 +319,11 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
         if (ier != 0)
             throw std::runtime_error("long_range_gpu: cufinufft_execute interp failed, ier=" + std::to_string(ier));
 
-        cuda::EspSupportArgs<Real, ComplexT<Real>> a;
+        dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
         a.n = n;
         a.c = d_nu_c;
         a.out = d_out[k];
-        cuda::esp::launch_stage<Real>(cuda::esp::kEspStageExtractReal, n, a, gpu.stream);
+        dmk::gpu::esp::launch_stage<Real>(dmk::gpu::esp::kEspStageExtractReal, n, a, gpu.stream);
     }
 }
 
@@ -421,7 +421,7 @@ static void pack_long_range_inputs(GpuState *gpu, int n, const KernelDims &dims,
                     std::size_t(dims.n_channels) * std::size_t(n) * sizeof(ComplexT<Real>), gpu->stream);
     d_c = reinterpret_cast<ComplexT<Real> *>(gpu->d_scratch_lr_c);
 
-    cuda::EspSupportArgs<Real, ComplexT<Real>> a;
+    dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
     a.n = n;
     a.scale = scale;
     a.charge_dim = dims.charge_dim;
@@ -433,7 +433,7 @@ static void pack_long_range_inputs(GpuState *gpu, int n, const KernelDims &dims,
     a.ys = d_y;
     a.zs = d_z;
     a.c_out = d_c;
-    cuda::esp::launch_stage<Real>(cuda::esp::kEspStageScalePack, n, a, gpu->stream);
+    dmk::gpu::esp::launch_stage<Real>(dmk::gpu::esp::kEspStageScalePack, n, a, gpu->stream);
 }
 
 template <typename Real>
@@ -463,7 +463,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
 
     {
         NvtxRange range("eval/short_range");
-        cuda::esp::short_range_gpu<Real>(*gpu, n, b.pos_aos, b.charges, b.out[0], b.out[1], b.out[2], b.out[3]);
+        dmk::gpu::esp::short_range_gpu<Real>(*gpu, n, b.pos_aos, b.charges, b.out[0], b.out[1], b.out[2], b.out[3]);
     }
 
     const Real scale = Real(2.0 * M_PI) / Real(gpu->L_grid);
@@ -494,7 +494,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
         }
         if (count > 0) {
             NvtxRange range("eval/self_interaction");
-            cuda::EspSupportArgs<Real, ComplexT<Real>> a;
+            dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
             a.n = n;
             a.charge_dim = dims.charge_dim;
             a.self_first = first;
@@ -505,7 +505,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
             a.gx = b.out[1];
             a.gy = b.out[2];
             a.gz = b.out[3];
-            cuda::esp::launch_stage<Real>(cuda::esp::kEspStageSelfInteraction, n, a, gpu->stream);
+            dmk::gpu::esp::launch_stage<Real>(dmk::gpu::esp::kEspStageSelfInteraction, n, a, gpu->stream);
         }
     }
 
@@ -518,7 +518,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
             for (int k = 0; k < 3; ++k)
                 netf[k] += charges[3 * i + k];
         for (int k = 0; k < 3; ++k) {
-            cuda::EspSupportArgs<Real, ComplexT<Real>> a;
+            dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
             a.n = n;
             a.self_first = k;
             a.factor = netf[k] / Real(gpu->trunc_rl);
@@ -526,7 +526,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
             a.gx = b.out[1];
             a.gy = b.out[2];
             a.gz = b.out[3];
-            cuda::esp::launch_stage<Real>(cuda::esp::kEspStageAddConst, n, a, gpu->stream);
+            dmk::gpu::esp::launch_stage<Real>(dmk::gpu::esp::kEspStageAddConst, n, a, gpu->stream);
         }
     }
 
@@ -545,7 +545,7 @@ static PotGrad<Real> esp_eval_gpu_short_range_impl(GpuState *gpu, int n, const R
 
     {
         NvtxRange range("eval/short_range");
-        cuda::esp::short_range_gpu<Real>(*gpu, n, b.pos_aos, b.charges, b.out[0], b.out[1], b.out[2], b.out[3]);
+        dmk::gpu::esp::short_range_gpu<Real>(*gpu, n, b.pos_aos, b.charges, b.out[0], b.out[1], b.out[2], b.out[3]);
     }
 
     download_outputs<Real>(gpu, n, dims, b, sp);

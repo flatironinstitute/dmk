@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 // Brute-force free-space direct summation: one flat source list against one flat target list.
 // `lambda` is read only by Yukawa, and is a runtime field so one module serves every lambda.
@@ -19,4 +19,4 @@ struct DirectFreespaceArgs {
     Real *pot = nullptr;
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

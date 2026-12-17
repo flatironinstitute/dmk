@@ -1,6 +1,6 @@
 #include "jit_kernel.hpp"
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 JitKernel::JitKernel(const CompiledBinary &bin, const std::string &name) {
     if (bin.format != BinaryFormat::AMD_CODE_OBJECT)
@@ -60,4 +60,4 @@ void JitKernel::launch_impl(dim3 grid, dim3 block, size_t shared_bytes, Stream s
     }                                   
 }
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

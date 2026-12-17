@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 template <typename Real>
 struct Proxy2PwArgs {
     int n_boxes_at_level = 0; // gridDim.x
@@ -30,4 +30,4 @@ struct Proxy2PwArgs {
     int pw_slab = 0; // modes per charge-dim slab: the live count, or the cube in cube order
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

@@ -6,7 +6,7 @@
 
 #include <dmk/cuda/eval_targets_kernelargs.hpp>
 
-using dmk::cuda::EvalTargetsArgs;
+using dmk::gpu::EvalTargetsArgs;
 
 __device__ __forceinline__ void cooperative_load_16B(Real *__restrict__ dst, const Real *__restrict__ src, int n) {
     using Vec16 = uint4;

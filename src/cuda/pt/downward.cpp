@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -30,7 +30,7 @@ using jit::JitKey;
 // Batched neighbor plane-wave translation (one launch, all levels).
 // Assigns into each box's pw_in_pool slab, so it is idempotent (no snapshot).
 template <typename Real>
-void launch_shift_pw(std::vector<dmk::cuda::ShiftPwArgs<Real>> &args_h, int n_pw_live, int pw_slab, int n_charge_dim,
+void launch_shift_pw(std::vector<dmk::gpu::ShiftPwArgs<Real>> &args_h, int n_pw_live, int pw_slab, int n_charge_dim,
                      cudaStream_t stream) {
     int n_groups = 0;
     for (const auto &a : args_h)
@@ -41,7 +41,7 @@ void launch_shift_pw(std::vector<dmk::cuda::ShiftPwArgs<Real>> &args_h, int n_pw
     static JitCache cache;
     // Never destroyed: a static DeviceBuffer's destructor would free device memory from a
     // static destructor, by which point the CUDA context may already be gone.
-    static auto &d_args = *new cuda_helpers::DeviceBuffer<dmk::cuda::ShiftPwArgs<Real>>();
+    static auto &d_args = *new helpers::DeviceBuffer<dmk::gpu::ShiftPwArgs<Real>>();
     d_args.upload_async_grow(args_h.data(), args_h.size(), stream);
     const int n_args = static_cast<int>(args_h.size());
 
@@ -56,7 +56,7 @@ void launch_shift_pw(std::vector<dmk::cuda::ShiftPwArgs<Real>> &args_h, int n_pw
                       {"BLOCK_SIZE", p.at("BLOCK_SIZE")}};
         auto kernel =
             cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/shiftpw.cu", key, "", "PtShiftPw"); });
-        const dmk::cuda::ShiftPwArgs<Real> *dev_args = d_args.data();
+        const dmk::gpu::ShiftPwArgs<Real> *dev_args = d_args.data();
         int n = n_args;
         if (compile_only)
             return;
@@ -99,8 +99,8 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
         auto &sc = s.scratch;
 
         // ---- per-level shift_pw (-> pw_in_pool) + pw2proxy (-> proxy_downward) ----
-        std::vector<dmk::cuda::ShiftPwArgs<Real>> shift_h;
-        std::vector<dmk::cuda::PwToProxyArgs<Real>> pw2p_h;
+        std::vector<dmk::gpu::ShiftPwArgs<Real>> shift_h;
+        std::vector<dmk::gpu::PwToProxyArgs<Real>> pw2p_h;
         for (int L = 0; L < s.n_levels; ++L) {
             const int n_box = w.pw_eval_box_count_h[L];
             if (n_box == 0)
@@ -108,7 +108,7 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
             const int box_off = w.pw_eval_box_offset_h[L];
             Real *level_pw_in = sc.d_pw_in_pool.data() + w.pw_in_pool_base_h[L] * sc.pw_in_stride_reals;
 
-            dmk::cuda::ShiftPwArgs<Real> sa;
+            dmk::gpu::ShiftPwArgs<Real> sa;
             sa.n_groups_at_level = w.shift_group_base_h[L + 1] - w.shift_group_base_h[L];
             sa.pw_in_stride = sc.pw_in_stride_reals;
             sa.halo = w.d_shift_halo.data() + w.shift_group_base_h[L];
@@ -118,7 +118,7 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
             sa.pw_in_pool = level_pw_in;
             shift_h.push_back(sa);
 
-            dmk::cuda::PwToProxyArgs<Real> pa;
+            dmk::gpu::PwToProxyArgs<Real> pa;
             pa.n_boxes_at_level = n_box;
             pa.n_order = f.n_order;
             pa.n_pw = f.n_pw;
@@ -144,7 +144,7 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
         // box 0's proxies only once shift_pw has read it.
         {
             const bool split_up_down = f.n_tables_up != f.n_charge_dim;
-            std::vector<dmk::cuda::PwToProxyArgs<Real>> root_pp(1);
+            std::vector<dmk::gpu::PwToProxyArgs<Real>> root_pp(1);
             auto &pp = root_pp[0];
             pp.n_boxes_at_level = 1;
             pp.n_order = f.n_order;
@@ -176,7 +176,7 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
             if (n_pairs == 0)
                 continue;
             const int off = w.tp_offset_h[L];
-            dmk::cuda::TensorprodArgs<Real> ta;
+            dmk::gpu::TensorprodArgs<Real> ta;
             ta.n_pairs = n_pairs;
             ta.n_order = f.n_order;
             ta.n_charge_dim = f.n_charge_dim;
@@ -198,4 +198,4 @@ template void downward<float, 3>(State<float, 3> &, cudaStream_t);
 template void downward<double, 2>(State<double, 2> &, cudaStream_t);
 template void downward<double, 3>(State<double, 3> &, cudaStream_t);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

@@ -13,7 +13,7 @@
 #include <dmk/tree.hpp>
 #include <sctl.hpp>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 /// Pin this process to one CUDA device. A negative id defers the choice to the tree, which
 /// resolves it against its communicator; any other value is taken as given and must be in range.
@@ -73,9 +73,9 @@ class Tree {
     bool stresslet_ = false;
     int uniform_level_ = 0; ///< DMK_UNIFORM_LEVEL: a complete tree to this depth, 0 for adaptive
     device_tree::MemSpace space_ = device_tree::MemSpace::Host;  ///< where the caller's arrays live
-    cuda_helpers::DeviceBuffer<Real> d_charge_in_, d_normal_in_; ///< the caller's arrays, user order
-    cuda_helpers::DeviceEvent charge_ready_;                     ///< the staging copies have landed
-    cuda_helpers::DeviceEvent charge_consumed_; ///< the tree has read them; the next staging waits on it
+    helpers::DeviceBuffer<Real> d_charge_in_, d_normal_in_; ///< the caller's arrays, user order
+    helpers::DeviceEvent charge_ready_;                     ///< the staging copies have landed
+    helpers::DeviceEvent charge_consumed_; ///< the tree has read them; the next staging waits on it
 };
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 enum class GpuVendor {
     NVIDIA,
@@ -52,4 +52,4 @@ struct CompiledBinary {
     std::string log;
 };
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

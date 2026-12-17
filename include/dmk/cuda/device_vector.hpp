@@ -19,7 +19,7 @@
 
 #include "dmk/cuda/helpers.hpp"
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <class T>
 class DeviceVector {
@@ -82,7 +82,7 @@ class DeviceVector {
         if (n <= cap_)
             return;
         const std::size_t cap = std::max(n, 2 * cap_);
-        T *const p = static_cast<T *>(cuda_helpers::pool_alloc(cap * sizeof(T), 0));
+        T *const p = static_cast<T *>(helpers::pool_alloc(cap * sizeof(T), 0));
         if (n_)
             DMK_CHECK_CUDA(cudaMemcpyAsync(p, p_, n_ * sizeof(T), cudaMemcpyDeviceToDevice, 0));
         const std::size_t n_keep = n_;
@@ -117,7 +117,7 @@ class DeviceVector {
     }
     void release() {
         if (p_ && owned_)
-            cuda_helpers::pool_free(p_);
+            helpers::pool_free(p_);
         p_ = nullptr;
         n_ = 0;
         cap_ = 0;
@@ -130,6 +130,6 @@ class DeviceVector {
     bool owned_ = true;
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu
 
 #endif

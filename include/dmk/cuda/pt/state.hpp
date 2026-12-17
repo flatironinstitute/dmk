@@ -26,7 +26,7 @@ namespace dmk {
 template <typename Real, int DIM>
 struct DMKPtTree;
 
-namespace cuda::pt {
+namespace gpu::pt {
 
 /// Per-box metadata the device derived; defined in src/cuda/pt/metadata.hpp, which this header
 /// deliberately does not include (it is an nvcc-facing header).
@@ -37,7 +37,7 @@ struct DeviceMetadataOutputs;
 template <typename Real>
 struct FourierTables;
 
-using cuda_helpers::DeviceBuffer;
+using helpers::DeviceBuffer;
 
 /// The tree->GPU seam. Every per-box array is device-resident already and reached through
 /// `device_metadata`; what is here is scalars, per-level host tables, and the Fourier tables.
@@ -339,7 +339,7 @@ struct State {
     } outputs;
 
     /// Direct runs concurrently with the upward+downward chain; eval waits on both via events.
-    /// Process-wide streams, see cuda_helpers::direct_stream.
+    /// Process-wide streams, see helpers::direct_stream.
     cudaStream_t direct_stream = nullptr;
     cudaStream_t downward_stream = nullptr;
 
@@ -356,5 +356,5 @@ struct State {
     void dump(DMKPtTree<Real, DIM> &tree);
 };
 
-} // namespace cuda::pt
+} // namespace gpu::pt
 } // namespace dmk

@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 // Shared verbatim with the NVRTC device source, so no includes and no std:: here.
 //
@@ -31,4 +31,4 @@ struct EspSrArgs {
     unsigned long long *prune_stats = nullptr;
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

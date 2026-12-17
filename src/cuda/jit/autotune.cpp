@@ -19,7 +19,7 @@
 #include <sstream>
 #include <thread>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 namespace {
 
 std::string json_escape(const std::string &in) {
@@ -477,4 +477,4 @@ double precompile_candidates(const std::string &kernel, const std::function<void
     return elapsed_s;
 }
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

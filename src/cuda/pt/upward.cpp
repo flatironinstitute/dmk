@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -106,7 +106,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
         // ---- charge2proxy (leaf sources -> center-box proxy coeffs) ----
         if (w.n_c2p_groups) {
             static JitCache cache;
-            dmk::cuda::Charge2ProxyArgs<Real> a;
+            dmk::gpu::Charge2ProxyArgs<Real> a;
             a.n_groups = w.n_c2p_groups;
             a.n_order = f.n_order;
             a.n_charge_dim = f.n_tables_up;
@@ -227,7 +227,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
                 continue;
             const int off = w.tp_up_offset_h[L];
             const int par_off = w.tp_up_par_offset_h[L];
-            dmk::cuda::TensorprodArgs<Real> ta;
+            dmk::gpu::TensorprodArgs<Real> ta;
             ta.n_pairs = n_pairs;
             ta.n_order = f.n_order;
             ta.n_charge_dim = f.n_tables_up;
@@ -256,4 +256,4 @@ template void upward<float, 3>(State<float, 3> &, cudaStream_t);
 template void upward<double, 2>(State<double, 2> &, cudaStream_t);
 template void upward<double, 3>(State<double, 3> &, cudaStream_t);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

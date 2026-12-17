@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 using jit::TuningParameter;
 using jit::TuningParams;
@@ -99,4 +99,4 @@ void autotuned_launch(const std::string &tune_key, const std::string &kernel_lab
     launch_one(config, stream, false);
 }
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

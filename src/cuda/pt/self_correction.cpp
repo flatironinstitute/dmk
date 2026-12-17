@@ -10,7 +10,7 @@
 
 #include <cuda_runtime.h>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -18,7 +18,7 @@ using jit::JitCache;
 using jit::JitKey;
 
 template <typename Real>
-void launch_self_correction(JitCache &cache, const dmk::cuda::SelfCorrectionArgs<Real> &args, cudaStream_t stream) {
+void launch_self_correction(JitCache &cache, const dmk::gpu::SelfCorrectionArgs<Real> &args, cudaStream_t stream) {
     if (args.n_direct_work == 0)
         return;
     constexpr int BLOCK = 128;
@@ -28,7 +28,7 @@ void launch_self_correction(JitCache &cache, const dmk::cuda::SelfCorrectionArgs
     key.device_arch = cache.device_arch();
     auto kernel = cache.get_kernel_from_source(
         key, [&] { return make_stage_source("pt/self_correction.cu", key, "", "PtSelfCorrection"); });
-    dmk::cuda::SelfCorrectionArgs<Real> a = args;
+    dmk::gpu::SelfCorrectionArgs<Real> a = args;
     kernel->launch(dim3(a.n_direct_work, 1, 1), dim3(BLOCK, 1, 1), 0, stream, a);
 }
 
@@ -43,7 +43,7 @@ void self_correction(State<Real, DIM> &s, cudaStream_t stream) {
     static JitCache sc_cache;
 
     // Self-correction modifies the direct potential in sorted layout.
-    dmk::cuda::SelfCorrectionArgs<Real> sc;
+    dmk::gpu::SelfCorrectionArgs<Real> sc;
     sc.direct_work = s.topology.d_direct_work.data();
     sc.correction_factors = s.worklists.d_self_correction_work.data();
     sc.src_counts = s.particles.d_src_counts_owned.data();
@@ -64,4 +64,4 @@ template void self_correction<float, 3>(State<float, 3> &, cudaStream_t);
 template void self_correction<double, 2>(State<double, 2> &, cudaStream_t);
 template void self_correction<double, 3>(State<double, 3> &, cudaStream_t);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

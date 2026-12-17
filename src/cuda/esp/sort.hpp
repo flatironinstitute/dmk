@@ -4,7 +4,7 @@
 
 #include <cuda_runtime.h>
 
-namespace dmk::cuda::esp {
+namespace dmk::gpu::esp {
 
 void sort_cell_keys(int *keys, int *orig, int n, int ncells, int buckets, int *cell_start, cudaStream_t stream);
 void sort_cell_keys(unsigned long long *keys, int *orig, int n, int ncells, unsigned long long buckets, int *cell_start,
@@ -12,4 +12,4 @@ void sort_cell_keys(unsigned long long *keys, int *orig, int n, int ncells, unsi
 
 int max_cell_population(const int *cell_start, int ncells, cudaStream_t stream);
 
-} // namespace dmk::cuda::esp
+} // namespace dmk::gpu::esp

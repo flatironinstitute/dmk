@@ -1,7 +1,7 @@
 // include/dmk/cuda/pw_to_proxy_kernelargs.hpp
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct PwToProxyArgs {
@@ -28,4 +28,4 @@ struct PwToProxyArgs {
     int pw_slab = 0; // modes per charge-dim slab: the live count, or the cube in cube order
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

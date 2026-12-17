@@ -304,7 +304,7 @@ DMKPtTree<Real, DIM>::DMKPtTree(const sctl::Comm &comm, const pdmk_params &param
 #ifndef DMK_GPU_OFFLOAD
         throw std::runtime_error("DMK was built without DMK_GPU_OFFLOAD; only DMK_EVAL_PATH_CPU is available");
 #endif
-        // dmk::cuda::pt::Tree builds the device tree and calls adopt_device_tree
+        // dmk::gpu::pt::Tree builds the device tree and calls adopt_device_tree
     } else {
         build_tree(r_src, charge, normal, r_trg);
         generate_metadata();
@@ -1208,7 +1208,7 @@ void DMKPtTree<Real, DIM>::upward_pass() {
 
     if (params.eval_path != DMK_EVAL_PATH_CPU)
         throw std::runtime_error(
-            "DMKPtTree::eval runs the CPU path only; GPU evaluation goes through dmk::cuda::pt::Tree");
+            "DMKPtTree::eval runs the CPU path only; GPU evaluation goes through dmk::gpu::pt::Tree");
 
     cpu_upward_pass();
 

@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -29,7 +29,7 @@ using jit::JitKey;
 // Per-box in-place kernel-FT multiply (Laplace / Sqrt-Laplace / Yukawa), batched over a
 // device array of per-level args. Fixed block size (no autotune / no snapshot).
 template <typename Real>
-void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::cuda::MultiplyCd2pArgs<Real>> &args_h,
+void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::gpu::MultiplyCd2pArgs<Real>> &args_h,
                           cudaStream_t stream) {
     if (args_h.empty())
         return;
@@ -42,7 +42,7 @@ void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::cuda::MultiplyCd2pAr
     constexpr int BLOCK = 128;
     // Never destroyed: a static DeviceBuffer's destructor would free device memory from a
     // static destructor, by which point the CUDA context may already be gone.
-    static auto &d_args = *new cuda_helpers::DeviceBuffer<dmk::cuda::MultiplyCd2pArgs<Real>>();
+    static auto &d_args = *new helpers::DeviceBuffer<dmk::gpu::MultiplyCd2pArgs<Real>>();
     d_args.upload_async_grow(args_h.data(), args_h.size(), stream);
     const int n_args = static_cast<int>(args_h.size());
 
@@ -53,7 +53,7 @@ void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::cuda::MultiplyCd2pAr
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
-    const dmk::cuda::MultiplyCd2pArgs<Real> *dev_args = d_args.data();
+    const dmk::gpu::MultiplyCd2pArgs<Real> *dev_args = d_args.data();
     int n = n_args;
     kernel->launch(dim3(max_boxes, n_args, 1), dim3(BLOCK, 1, 1), 0, stream, dev_args, n);
 }
@@ -61,7 +61,7 @@ void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::cuda::MultiplyCd2pAr
 // Stokeslet far-field projector f*(k^2 delta - kk), in place on the 3-table PW
 // field. Needs 6 reals of shared for the windowed zero-mode correction.
 template <typename Real>
-void launch_multiply_stokeslet_3d(JitCache &cache, const dmk::cuda::MultiplyStokeslet3DArgs<Real> &args,
+void launch_multiply_stokeslet_3d(JitCache &cache, const dmk::gpu::MultiplyStokeslet3DArgs<Real> &args,
                                   cudaStream_t stream) {
     if (args.n_boxes_at_level == 0)
         return;
@@ -74,14 +74,14 @@ void launch_multiply_stokeslet_3d(JitCache &cache, const dmk::cuda::MultiplyStok
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
-    dmk::cuda::MultiplyStokeslet3DArgs<Real> a = args;
+    dmk::gpu::MultiplyStokeslet3DArgs<Real> a = args;
     kernel->launch(dim3(a.n_boxes_at_level, 1, 1), dim3(BLOCK, 1, 1), 6 * sizeof(Real), stream, a);
 }
 
 // Stresslet far-field: contract a 3x3 PW tensor (9 src tables) into a 3-vector
 // (3 dst tables). Distinct src/dst buffers.
 template <typename Real>
-void launch_multiply_stresslet_3d(JitCache &cache, const dmk::cuda::MultiplyStresslet3DArgs<Real> &args,
+void launch_multiply_stresslet_3d(JitCache &cache, const dmk::gpu::MultiplyStresslet3DArgs<Real> &args,
                                   cudaStream_t stream) {
     if (args.n_boxes_at_level == 0)
         return;
@@ -94,12 +94,12 @@ void launch_multiply_stresslet_3d(JitCache &cache, const dmk::cuda::MultiplyStre
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
-    dmk::cuda::MultiplyStresslet3DArgs<Real> a = args;
+    dmk::gpu::MultiplyStresslet3DArgs<Real> a = args;
     kernel->launch(dim3(a.n_boxes_at_level, 1, 1), dim3(BLOCK, 1, 1), 0, stream, a);
 }
 
 template <typename Real>
-void launch_multiply_laplace_dipole_3d(JitCache &cache, const dmk::cuda::MultiplyLaplaceDipole3DArgs<Real> &args,
+void launch_multiply_laplace_dipole_3d(JitCache &cache, const dmk::gpu::MultiplyLaplaceDipole3DArgs<Real> &args,
                                        cudaStream_t stream) {
     if (args.n_boxes_at_level == 0)
         return;
@@ -112,7 +112,7 @@ void launch_multiply_laplace_dipole_3d(JitCache &cache, const dmk::cuda::Multipl
     key.params = {{"BLOCK_SIZE", BLOCK}};
     auto kernel =
         cache.get_kernel_from_source(key, [&] { return make_stage_source("pt/multiply.cu", key, "", "PtMultiply"); });
-    dmk::cuda::MultiplyLaplaceDipole3DArgs<Real> a = args;
+    dmk::gpu::MultiplyLaplaceDipole3DArgs<Real> a = args;
     kernel->launch(dim3(a.n_boxes_at_level, 1, 1), dim3(BLOCK, 1, 1), 0, stream, a);
 }
 
@@ -161,7 +161,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
         // Scalar multiplies accumulate here and go out in one launch. Safe for every level at
         // once because the Cd2p path implies !split_up_down (its kernels have
         // n_tables_up == n_charge_dim), so no level shares the form pool with another.
-        std::vector<dmk::cuda::MultiplyCd2pArgs<Real>> cd2p_batch;
+        std::vector<dmk::gpu::MultiplyCd2pArgs<Real>> cd2p_batch;
         const auto flush_cd2p = [&] {
             launch_multiply_cd2p<Real>(multiply_cache, cd2p_batch, stream);
             cd2p_batch.clear();
@@ -175,7 +175,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
                                const long *src_offsets, long src_stride_complex, Real *dst, const long *dst_offsets,
                                long dst_stride_complex) {
             if (kernel == DMK_LAPLACE || kernel == DMK_SQRT_LAPLACE || kernel == DMK_YUKAWA) {
-                dmk::cuda::MultiplyCd2pArgs<Real> ma;
+                dmk::gpu::MultiplyCd2pArgs<Real> ma;
                 ma.n_boxes_at_level = n_box;
                 ma.n_charge_dim = f.n_charge_dim;
                 ma.n_pw_live = n_pw_live_local;
@@ -188,7 +188,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
                 ma.pw_stride_complex = src_stride_complex;
                 cd2p_batch.push_back(ma);
             } else if (kernel == DMK_STOKESLET) {
-                dmk::cuda::MultiplyStokeslet3DArgs<Real> ma;
+                dmk::gpu::MultiplyStokeslet3DArgs<Real> ma;
                 ma.n_boxes_at_level = n_box;
                 ma.n_pw = n_pw_local;
                 ma.n_pw2 = (n_pw_local + 1) / 2;
@@ -204,7 +204,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
                 ma.pw_stride_complex = src_stride_complex;
                 launch_multiply_stokeslet_3d<Real>(multiply_cache, ma, stream);
             } else if (kernel == DMK_LAPLACE_DIPOLE) {
-                dmk::cuda::MultiplyLaplaceDipole3DArgs<Real> ma;
+                dmk::gpu::MultiplyLaplaceDipole3DArgs<Real> ma;
                 ma.n_boxes_at_level = n_box;
                 ma.n_pw = n_pw_local;
                 ma.n_pw_live = n_pw_live_local;
@@ -221,7 +221,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
                 ma.dst_stride_complex = dst_stride_complex;
                 launch_multiply_laplace_dipole_3d<Real>(multiply_cache, ma, stream);
             } else { // Stresslet
-                dmk::cuda::MultiplyStresslet3DArgs<Real> ma;
+                dmk::gpu::MultiplyStresslet3DArgs<Real> ma;
                 ma.n_boxes_at_level = n_box;
                 ma.n_pw = n_pw_local;
                 ma.n_pw2 = (n_pw_local + 1) / 2;
@@ -245,13 +245,13 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
         // Otherwise proxy2pw runs per level into d_pw_form_pool alongside the
         // multiply (below).
         if (!split_up_down) {
-            std::vector<dmk::cuda::Proxy2PwArgs<Real>> pa_h;
+            std::vector<dmk::gpu::Proxy2PwArgs<Real>> pa_h;
             for (int L = 0; L < s.n_levels; ++L) {
                 const int n_box = w.pw_form_box_count_h[L];
                 if (n_box == 0)
                     continue;
                 const int box_off = w.pw_form_box_offset_h[L];
-                dmk::cuda::Proxy2PwArgs<Real> pa;
+                dmk::gpu::Proxy2PwArgs<Real> pa;
                 pa.n_boxes_at_level = n_box;
                 pa.n_order = f.n_order;
                 pa.n_pw = f.n_pw;
@@ -283,7 +283,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
             const int *box_ids = w.d_pw_form_box_flat.data() + box_off;
 
             if (split_up_down) {
-                std::vector<dmk::cuda::Proxy2PwArgs<Real>> pa_h(1);
+                std::vector<dmk::gpu::Proxy2PwArgs<Real>> pa_h(1);
                 auto &pa = pa_h[0];
                 pa.n_boxes_at_level = n_box;
                 pa.n_order = f.n_order;
@@ -317,7 +317,7 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
         // ---- windowed root -> d_window_pw_form_*; downward turns it into box 0's proxies ----
         const long window_in_stride_complex = static_cast<long>(f.n_tables_up) * f.n_pw_modes_win;
 
-        std::vector<dmk::cuda::Proxy2PwArgs<Real>> root_pa(1);
+        std::vector<dmk::gpu::Proxy2PwArgs<Real>> root_pa(1);
         {
             auto &pa = root_pa[0];
             pa.n_boxes_at_level = 1;
@@ -357,4 +357,4 @@ template void form_outgoing<float, 3>(State<float, 3> &, cudaStream_t);
 template void form_outgoing<double, 2>(State<double, 2> &, cudaStream_t);
 template void form_outgoing<double, 3>(State<double, 3> &, cudaStream_t);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

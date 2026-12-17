@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct Charge2ProxyArgs {
@@ -28,4 +28,4 @@ struct Charge2ProxyArgs {
     const long *proxy_offsets = nullptr;
     const int *group_perm = nullptr;
 };
-} // namespace dmk::cuda
+} // namespace dmk::gpu

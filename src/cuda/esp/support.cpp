@@ -10,7 +10,7 @@
 #include <memory>
 #include <string>
 
-namespace dmk::cuda::esp {
+namespace dmk::gpu::esp {
 namespace {
 
 using jit::jit_real_name;
@@ -165,4 +165,4 @@ DMK_ESP_SUPPORT_INST(float);
 DMK_ESP_SUPPORT_INST(double);
 #undef DMK_ESP_SUPPORT_INST
 
-} // namespace dmk::cuda::esp
+} // namespace dmk::gpu::esp

@@ -1,6 +1,6 @@
 #include "jit_cache.hpp"
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 DeviceArchitecture query_device_architecture() {
 #ifdef DMK_GPU_BACKEND_HIP // Eww backend selection ifdefs in my code blah blah blah. I don't feel like having three files for one function.
@@ -106,4 +106,4 @@ std::shared_ptr<JitKernel> JitCache::get_kernel_from_source(const JitKey &key, c
     return cache_.emplace(cache_key, std::move(kernel)).first->second;
 }
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

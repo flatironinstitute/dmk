@@ -194,7 +194,7 @@ void parity_subcases(dmk_ikernel kernel, dmk_eval_type eval, const std::string &
 /// charges are the originals reversed, so a stale charge set fails the second reference.
 template <typename Real>
 void check_device_memory(double eps) {
-    using dmk::cuda_helpers::DeviceBuffer;
+    using dmk::gpu::helpers::DeviceBuffer;
     constexpr int n_dim = 3;
     constexpr int n_src = 20000;
     constexpr int n_trg = 20000;

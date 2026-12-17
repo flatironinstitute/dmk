@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 using TuningParams = std::map<std::string, int>;
 
@@ -153,7 +153,7 @@ class AutotuneDeviceRangeSnapshot {
     Real *data_ = nullptr;
 
     void release() noexcept {
-        cuda_helpers::pool_free(data_);
+        helpers::pool_free(data_);
         data_ = nullptr;
     }
 };
@@ -179,7 +179,7 @@ AutotuneDeviceRangeSnapshots<Real> make_device_range_snapshots(std::vector<std::
     snapshots.reserve(ranges.size());
 
     for (const auto &[base, offset] : ranges) {
-        Real *saved = static_cast<Real *>(cuda_helpers::pool_alloc(count * sizeof(Real), stream));
+        Real *saved = static_cast<Real *>(helpers::pool_alloc(count * sizeof(Real), stream));
         snapshots.emplace_back(base, offset, count, saved); // owns it from here, so a failed copy still frees it
         check_cuda(cudaMemcpyAsync(saved, base + offset, count * sizeof(Real), cudaMemcpyDeviceToDevice, stream),
                    "make_device_range_snapshots cudaMemcpyAsync");
@@ -543,4 +543,4 @@ GridTuneDecision tune_grid(const GridTuneOptions &options, const std::vector<Tun
     return *best;
 }
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

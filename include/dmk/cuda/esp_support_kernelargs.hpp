@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 // Shared between the device cell-index kernels and the host code that keys the sort on them.
 constexpr int kEspBins = 2; // sub-cell bins per axis (octants for DIM=3), matches esp.cpp's default
@@ -63,4 +63,4 @@ struct EspSupportArgs {
     Real *out = nullptr;
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

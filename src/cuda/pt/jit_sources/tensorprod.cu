@@ -6,7 +6,7 @@
 
 // KERNEL_START
 
-extern "C" __global__ void PtTensorprodKernel(dmk::cuda::TensorprodArgs<Real> a) {
+extern "C" __global__ void PtTensorprodKernel(dmk::gpu::TensorprodArgs<Real> a) {
     constexpr int N = N_ORDER;
     constexpr int N2 = N * N;
     constexpr int N3 = N * N * N;

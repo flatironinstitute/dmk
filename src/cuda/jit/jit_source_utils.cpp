@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 namespace {
 
 std::size_t line_number_at(const std::string &source, std::size_t pos) {
@@ -194,4 +194,4 @@ std::string make_stage_source(std::string_view filename, const JitKey &key, cons
     return ss.str();
 }
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

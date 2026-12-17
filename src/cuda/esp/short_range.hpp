@@ -3,11 +3,11 @@
 
 #include "state.hpp"
 
-namespace dmk::cuda::esp {
+namespace dmk::gpu::esp {
 
 // Generates the residual coefficients at runtime and bakes them into the NVRTC module.
 template <typename Real>
 void short_range_gpu(GpuState &gpu, int n, const Real *d_pos_aos, const Real *d_charges, Real *d_pot, Real *d_gx,
                      Real *d_gy, Real *d_gz);
 
-} // namespace dmk::cuda::esp
+} // namespace dmk::gpu::esp

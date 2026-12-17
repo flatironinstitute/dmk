@@ -14,7 +14,7 @@
 
 #include <functional>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 /// Which self-correction constant a box gets. Mirrors the kernel switch in
 /// DMKPtTree::build_self_correction_work_list, which is the only place the choice is made.
@@ -271,4 +271,4 @@ template <typename Real, int DIM>
 void fill_shift_halos(const DeviceMetadataInputs<Real, DIM> &in, const DeviceMetadataOutputs<Real> &out,
                       ShiftPwHalo *d_halo);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

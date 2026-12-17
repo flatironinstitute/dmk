@@ -134,7 +134,7 @@ struct GpuState {
                                                      d_cell_start, d_scratch_pos, d_scratch_out, d_scratch_idx,
                                                      d_scratch_sorted, d_scratch_pg, d_scratch_lr_xyz, d_scratch_lr_c,
                                                      d_scratch_nu_c, d_scratch_prune_stats})
-            cuda_helpers::pool_free(p);
+            gpu::helpers::pool_free(p);
     }
 };
 
@@ -143,8 +143,8 @@ struct GpuState {
 inline void ensure_capacity(void *&ptr, size_t &cap, size_t needed_bytes, cudaStream_t stream) {
     if (cap >= needed_bytes)
         return;
-    cuda_helpers::pool_free(ptr);
-    ptr = cuda_helpers::pool_alloc(needed_bytes, stream);
+    gpu::helpers::pool_free(ptr);
+    ptr = gpu::helpers::pool_alloc(needed_bytes, stream);
     cap = needed_bytes;
 }
 

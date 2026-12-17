@@ -1,7 +1,7 @@
 #ifndef DMK_CUDA_SELF_CORRECTION_KERNELARGS_HPP
 #define DMK_CUDA_SELF_CORRECTION_KERNELARGS_HPP
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 template <typename Real>
 struct SelfCorrectionArgs {
@@ -18,6 +18,6 @@ struct SelfCorrectionArgs {
     int pot_output_offset; // 0 for the potential term, 1 for the dipole gradient term
 };
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu
 
 #endif // DMK_CUDA_SELF_CORRECTION_KERNELARGS_HPP

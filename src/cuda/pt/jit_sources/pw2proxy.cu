@@ -31,7 +31,7 @@
 
 #include <dmk/cuda/pw2proxy_kernelargs.hpp>
 
-using dmk::cuda::PwToProxyArgs;
+using dmk::gpu::PwToProxyArgs;
 
 template <typename Real>
 struct alignas(2 * sizeof(Real)) complx {

@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 namespace {
 
@@ -69,4 +69,4 @@ void report_jit_compiles() {
                    s.total_ms / s.count, s.max_ms);
 }
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

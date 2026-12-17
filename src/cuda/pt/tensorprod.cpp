@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -35,7 +35,7 @@ std::size_t tp_up_shared_bytes(int n, int k_tile, std::size_t sizeof_real) {
 } // namespace
 
 template <typename Real>
-void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
+void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
                        bool tune_here, long tune_blocks) {
     if (args.n_pairs == 0)
         return;
@@ -105,14 +105,14 @@ void launch_tensorprod(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_
 }
 
 template <typename Real>
-void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
+void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
                           bool tune_here, long tune_blocks) {
     if (args.n_par == 0)
         return;
     static JitCache cache;
     // Never destroyed: a static DeviceBuffer's destructor would free device memory from a
     // static destructor, by which point the CUDA context may already be gone.
-    static auto &d_scratch = *new cuda_helpers::DeviceBuffer<Real>();
+    static auto &d_scratch = *new helpers::DeviceBuffer<Real>();
     const int n_order = args.n_order;
     const std::size_t max_shared = device_max_shared_bytes();
     const bool smem_global = tp_up_shared_bytes(n_order, 1, sizeof(Real)) > max_shared;
@@ -187,9 +187,9 @@ void launch_tensorprod_up(dmk::cuda::TensorprodArgs<Real> &args, std::size_t pro
                            proxy_count, stream, canonicalize);
 }
 
-template void launch_tensorprod<float>(dmk::cuda::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
-template void launch_tensorprod<double>(dmk::cuda::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
-template void launch_tensorprod_up<float>(dmk::cuda::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
-template void launch_tensorprod_up<double>(dmk::cuda::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod<float>(dmk::gpu::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod<double>(dmk::gpu::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod_up<float>(dmk::gpu::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod_up<double>(dmk::gpu::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

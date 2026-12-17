@@ -5,7 +5,7 @@
 #include <dmk/cuda/esp_sr_kernelargs.hpp>
 #include <dmk/cuda/poly_evaluators_device.hpp>
 
-using EspSrArgs = dmk::cuda::EspSrArgs<Real>;
+using EspSrArgs = dmk::gpu::EspSrArgs<Real>;
 using Evaluator = DMK_ESP_SR_EVALUATOR;
 
 constexpr int IN_DIM = Evaluator::KERNEL_INPUT_DIM;

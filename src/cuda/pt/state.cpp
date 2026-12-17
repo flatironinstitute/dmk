@@ -26,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 
 /// Every device table that depends only on the configuration, so it is uploaded on the first build
 /// of that configuration and adopted by every State after: the four per-level Fourier tables and
@@ -618,8 +618,8 @@ State<Real, DIM>::State(const BuildInputs<Real, DIM> &in) {
     outputs.d_pot_src_final.resize(outputs.pot_src_size);
     outputs.d_pot_trg_final.resize(outputs.pot_trg_size);
 
-    direct_stream = cuda_helpers::direct_stream();
-    downward_stream = cuda_helpers::downward_stream();
+    direct_stream = helpers::direct_stream();
+    downward_stream = helpers::downward_stream();
 
     outputs.d_pot_eval_src.zero_async(downward_stream);
     outputs.d_pot_eval_trg.zero_async(downward_stream);
@@ -649,7 +649,7 @@ void State<Real, DIM>::finalize() {
     // direct_stream must see the eval-side writes (queued on downward_stream)
     // before the accumulate; direct_stream is already serial with the direct
     // pass's own writes to d_pot_direct_*.
-    auto eval_done = cuda_helpers::DeviceEvent::disable_timing();
+    auto eval_done = helpers::DeviceEvent::disable_timing();
     DMK_CHECK_CUDA(cudaEventRecord(eval_done, downward_stream));
     DMK_CHECK_CUDA(cudaStreamWaitEvent(direct_stream, eval_done, 0));
 
@@ -673,7 +673,7 @@ void State<Real, DIM>::dump(DMKPtTree<Real, DIM> &tree) {
     auto write = [&](const std::string &name, const Real *d_ptr, std::size_t n) {
         const std::string path = prefix + name + "." + std::to_string(tree.comm().Size()) + "." +
                                  std::to_string(tree.comm().Rank()) + ".dat";
-        cuda_helpers::dump_device_buffer_to_file<Real>(path, d_ptr, n);
+        helpers::dump_device_buffer_to_file<Real>(path, d_ptr, n);
     };
     write("dmk_proxy_coeffs_downward", scratch.d_proxy_coeffs_downward.data(), scratch.d_proxy_coeffs_downward.size());
     write("dmk_proxy_coeffs", scratch.d_proxy_coeffs_upward.data(), scratch.d_proxy_coeffs_upward.size());
@@ -695,4 +695,4 @@ template struct State<float, 3>;
 template struct State<double, 2>;
 template struct State<double, 3>;
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

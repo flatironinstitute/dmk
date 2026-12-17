@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace dmk::cuda::jit {
+namespace dmk::gpu::jit {
 
 DeviceArchitecture query_device_architecture();
 
@@ -34,4 +34,4 @@ class JitCache {
     const DeviceArchitecture device_arch_;
 };
 
-} // namespace dmk::cuda::jit
+} // namespace dmk::gpu::jit

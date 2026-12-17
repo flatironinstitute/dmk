@@ -15,7 +15,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 namespace {
 
 using jit::jit_real_name;
@@ -73,7 +73,7 @@ void direct_freespace(const pdmk_params &params, dmk_eval_type eval, int n_src, 
     // Allocation must precede the JIT lookup: cuModuleLoadData needs a current context, and
     // neither cuInit nor cudaGetDevice creates one -- the first cudaMalloc is what binds the
     // primary context.
-    cuda_helpers::DeviceBuffer<Real> d_r_src, d_charge, d_normal, d_r_trg, d_pot;
+    helpers::DeviceBuffer<Real> d_r_src, d_charge, d_normal, d_r_trg, d_pot;
     d_r_trg.resize(std::size_t(n_trg) * dim);
     d_r_trg.upload(r_trg, std::size_t(n_trg) * dim);
     d_pot.resize(std::size_t(n_trg) * out_dim);
@@ -129,7 +129,7 @@ void direct_freespace(const pdmk_params &params, dmk_eval_type eval, int n_src, 
     kernel->launch(dim3(grid, 1, 1), dim3(kBlockSize, 1, 1), shared_bytes, cudaStream_t{0}, a);
 
     DMK_CHECK_CUDA(cudaMemcpy(pot, d_pot.data(), d_pot.size_bytes(), cudaMemcpyDeviceToHost));
-    cuda_helpers::check_device_errors("direct_freespace");
+    helpers::check_device_errors("direct_freespace");
 }
 
 template void direct_freespace<float>(const pdmk_params &, dmk_eval_type, int, const float *, const float *,
@@ -137,4 +137,4 @@ template void direct_freespace<float>(const pdmk_params &, dmk_eval_type, int, c
 template void direct_freespace<double>(const pdmk_params &, dmk_eval_type, int, const double *, const double *,
                                        const double *, int, const double *, double *);
 
-} // namespace dmk::cuda
+} // namespace dmk::gpu

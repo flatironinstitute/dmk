@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dmk::cuda {
+namespace dmk::gpu {
 
 /// One shift_pw group: the plane-wave-evaluating children of one parent (the root alone at level
 /// 0) and the 4^DIM neighbourhood they draw on. A member sits at p in {0,1}^DIM of the group's
@@ -31,4 +31,4 @@ struct ShiftPwArgs {
     const Real *pw_out_flat = nullptr;
     Real *pw_in_pool = nullptr;
 };
-} // namespace dmk::cuda
+} // namespace dmk::gpu

@@ -12,7 +12,7 @@
 
 // KERNEL_START
 
-extern "C" __global__ void __launch_bounds__(BLOCK_SIZE) PtTensorprodUpKernel(dmk::cuda::TensorprodArgs<Real> a) {
+extern "C" __global__ void __launch_bounds__(BLOCK_SIZE) PtTensorprodUpKernel(dmk::gpu::TensorprodArgs<Real> a) {
     constexpr int N = N_ORDER;
     constexpr int N2 = N * N;
     constexpr int KT = K_TILE;

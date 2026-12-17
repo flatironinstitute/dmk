@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 using jit::jit_real_name;
@@ -38,7 +38,7 @@ std::size_t proxy2pw_min_shared_bytes(int n_order, int n_pw, int ff2_copies, std
 }
 
 template <typename Real>
-void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStream_t stream,
+void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, cudaStream_t stream,
                      std::string_view variant) {
     if (args_h.empty())
         return;
@@ -54,7 +54,7 @@ void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStr
     static JitCache cache;
     // Never destroyed: a static DeviceBuffer's destructor would free device memory from a
     // static destructor, by which point the CUDA context may already be gone.
-    static auto &d_args = *new cuda_helpers::DeviceBuffer<dmk::cuda::Proxy2PwArgs<Real>>();
+    static auto &d_args = *new helpers::DeviceBuffer<dmk::gpu::Proxy2PwArgs<Real>>();
     d_args.upload_async_grow(args_h.data(), args_h.size(), stream);
     const int n_args = static_cast<int>(args_h.size());
     const auto a0 = args_h[0];
@@ -69,7 +69,7 @@ void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStr
         p2pw_shared_bytes(max_n_order, max_n_pw, Z_TILE_MIN, ff2_copies, sizeof(Real)) > max_shared;
     // Never destroyed: a static DeviceBuffer's destructor would free device memory from a
     // static destructor, by which point the CUDA context may already be gone.
-    static auto &d_scratch = *new cuda_helpers::DeviceBuffer<unsigned char>();
+    static auto &d_scratch = *new helpers::DeviceBuffer<unsigned char>();
 
     auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
         const std::size_t shared = p2pw_shared_bytes(max_n_order, max_n_pw, p.at("Z_TILE"), ff2_copies, sizeof(Real));
@@ -97,7 +97,7 @@ void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStr
         set_max_dynamic_smem(*kernel, smem_global ? 0 : shared);
         if (compile_only)
             return;
-        const dmk::cuda::Proxy2PwArgs<Real> *dev_args = d_args.data();
+        const dmk::gpu::Proxy2PwArgs<Real> *dev_args = d_args.data();
         int n = n_args;
         unsigned char *scratch = nullptr;
         long stride = 0;
@@ -167,7 +167,7 @@ void launch_proxy2pw(std::vector<dmk::cuda::Proxy2PwArgs<Real>> &args_h, cudaStr
                            /*snapshot_base=*/static_cast<Real *>(nullptr), 0, stream, canonicalize);
 }
 
-template void launch_proxy2pw<float>(std::vector<dmk::cuda::Proxy2PwArgs<float>> &, cudaStream_t, std::string_view);
-template void launch_proxy2pw<double>(std::vector<dmk::cuda::Proxy2PwArgs<double>> &, cudaStream_t, std::string_view);
+template void launch_proxy2pw<float>(std::vector<dmk::gpu::Proxy2PwArgs<float>> &, cudaStream_t, std::string_view);
+template void launch_proxy2pw<double>(std::vector<dmk::gpu::Proxy2PwArgs<double>> &, cudaStream_t, std::string_view);
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt

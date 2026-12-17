@@ -17,7 +17,7 @@
 #include <tuple>
 #include <vector>
 
-namespace dmk::cuda::pt {
+namespace dmk::gpu::pt {
 namespace {
 
 /// The device this rank should drive when the caller did not name one: one per rank among the
@@ -25,7 +25,7 @@ namespace {
 int deviceForRank(const sctl::Comm &comm, int log_level) {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1)
-        throw std::runtime_error("dmk::cuda::pt: no CUDA device available");
+        throw std::runtime_error("dmk::gpu::pt: no CUDA device available");
 
     int local_rank = 0;
     int local_size = 1;
@@ -114,7 +114,7 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, DMKPtTree<Real, DI
     const std::size_t o_attr = pad(b_mid), o_par = pad(o_attr + b_attr), o_child = pad(o_par + b_par),
                       total = pad(o_child + b_child);
 
-    const auto stage = n_nodes ? cuda_helpers::pinned_alloc(total) : std::pair<char *, std::size_t>{nullptr, 0};
+    const auto stage = n_nodes ? helpers::pinned_alloc(total) : std::pair<char *, std::size_t>{nullptr, 0};
     // sctl::Long elements so the fallback is at least as aligned as the arrays read out of it
     sctl::ScratchBuf<sctl::Long> fallback(!n_nodes || stage.first ? 0 : (sctl::Long)(total / sizeof(sctl::Long)));
     char *const buf = stage.first ? stage.first : (n_nodes ? (char *)&fallback[0] : nullptr);
@@ -148,7 +148,7 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, DMKPtTree<Real, DI
         }
     }
     if (stage.first)
-        cuda_helpers::pinned_free(stage.first, stage.second);
+        helpers::pinned_free(stage.first, stage.second);
 }
 
 // Rank 0 reads the tuning cache for the whole communicator, once per process, and is its only writer. Results
@@ -176,7 +176,7 @@ void share_tuning_cache(const sctl::Comm &comm) {
 /// The caller's coordinates on the device: used in place from device memory, else uploaded into `staged`.
 template <typename Real>
 const Real *device_coords(const sctl::Vector<Real> &r, device_tree::MemSpace space,
-                          cuda_helpers::DeviceBuffer<Real> &staged) {
+                          helpers::DeviceBuffer<Real> &staged) {
     const Real *p = r.Dim() ? &r[0] : nullptr;
     if (space == device_tree::MemSpace::Device)
         return p;
@@ -209,7 +209,7 @@ void bind_gpu_device(int device_id) {
 /// per-box arrays, and fifty pool lookups per build is host time the tree build can feel.
 template <typename T>
 struct Arena {
-    cuda_helpers::DeviceBuffer<T> buf;
+    helpers::DeviceBuffer<T> buf;
     std::size_t used = 0;
     void reserve(std::size_t n) {
         buf.resize(n);
@@ -231,7 +231,7 @@ struct DeviceMetadata {
     Arena<unsigned char> bytes;
     Arena<signed char> shifts;
     Arena<Real> reals;
-    cuda_helpers::DeviceBuffer<ShiftPwHalo> shift_halo;
+    helpers::DeviceBuffer<ShiftPwHalo> shift_halo;
     /// proxy totals | join block
     std::pair<char *, std::size_t> pinned{nullptr, 0};
     BoxStatusOutputs bo;
@@ -239,7 +239,7 @@ struct DeviceMetadata {
     DeviceMetadataOutputs<Real> out;
     ~DeviceMetadata() {
         if (pinned.first)
-            cuda_helpers::pinned_free(pinned.first, pinned.second);
+            helpers::pinned_free(pinned.first, pinned.second);
     }
 
     void allocate(long nb, int stride, bool periodic) {
@@ -308,7 +308,7 @@ struct DeviceMetadata {
         out.d_chunk_table = scratch_ints.take(n_chunks(nb) * kMaxLevels * 2);
         out.d_level_scratch = scratch_ints.take(level_scratch_size(nl));
 
-        pinned = cuda_helpers::pinned_alloc((2 + join_size(nl)) * sizeof(long));
+        pinned = helpers::pinned_alloc((2 + join_size(nl)) * sizeof(long));
         long *const h = reinterpret_cast<long *>(pinned.first);
         out.h_proxy_totals = h;
         out.h_join = h + 2;
@@ -352,7 +352,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
     dev_tree_ = std::make_unique<device_tree::PtTree<Real, DIM>>(comm);
 
     // a host array is uploaded once to serve both the refinement and the source set
-    cuda_helpers::DeviceBuffer<Real> staged;
+    helpers::DeviceBuffer<Real> staged;
     const Real *src = device_coords(r_src, space_, staged);
     { // the topology, which update_points keeps
         NvtxPass gprof("refine", stream);
@@ -373,7 +373,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
             for (long i = 0; i < n_leaves; ++i)
                 for (long d = 0, r = i; d < DIM; ++d, r /= side)
                     h[i * DIM + d] = (Real(r % side) + Real(0.5)) / Real(side);
-            cuda_helpers::DeviceBuffer<Real> anchors;
+            helpers::DeviceBuffer<Real> anchors;
             anchors.upload(h.data(), h.size());
             dev_tree_->UpdateRefinement(anchors.data(), n_leaves, device_tree::MemSpace::Device, 1, false, periodicity,
                                         halo);
@@ -405,7 +405,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
                                                           std::to_string(empty) + " of " + std::to_string(n_leaves) +
                                                           " leaves are empty; use a shallower level");
     }
-    cuda_helpers::check_device_errors("tree create");
+    helpers::check_device_errors("tree create");
 }
 
 template <typename Real, int DIM>
@@ -415,9 +415,9 @@ void Tree<Real, DIM>::update_points(const sctl::Vector<Real> &r_src, const sctl:
     n_src_local_ = r_src.Dim() / DIM;
     n_trg_local_ = r_trg.Dim() / DIM;
     stage_charges(charge.Dim() ? &charge[0] : nullptr, normal.Dim() ? &normal[0] : nullptr);
-    cuda_helpers::DeviceBuffer<Real> staged;
+    helpers::DeviceBuffer<Real> staged;
     place(device_coords(r_src, space_, staged), r_trg);
-    cuda_helpers::check_device_errors("tree update_points");
+    helpers::check_device_errors("tree update_points");
 }
 
 template <typename Real, int DIM>
@@ -544,7 +544,7 @@ void Tree<Real, DIM>::build_metadata() {
                 bi.globalize = [this, &comm, &bi, nb](BoxStatusOutputs &o) {
                     NvtxPass gprof("node_status", 0);
                     sctl::Profile::Scoped profile("node_status", &comm);
-                    cuda_helpers::DeviceBuffer<sctl::Long> held;
+                    helpers::DeviceBuffer<sctl::Long> held;
                     held.resize(nb, 0);
                     node_status_counts(nb, held.data());
                     dev_tree_->AddData("node_status", 2, {held.data(), held.size()});
@@ -673,7 +673,7 @@ void Tree<Real, DIM>::eval() {
         auto &off = state_->scratch.d_proxy_offsets_upward;
         off.resize(cnt.size());
         proxy_offsets(cnt.data(), cnt.size(), off.data());
-        const auto exchanged = cuda_helpers::DeviceEvent::disable_timing();
+        const auto exchanged = helpers::DeviceEvent::disable_timing();
         DMK_CHECK_CUDA(cudaEventRecord(exchanged, 0));
         DMK_CHECK_CUDA(cudaStreamWaitEvent(ws, exchanged, 0));
     }
@@ -701,7 +701,7 @@ void Tree<Real, DIM>::eval() {
         NvtxPass r("pt_finalize", nullptr);
         state_->finalize();
     }
-    cuda_helpers::check_device_errors("tree eval");
+    helpers::check_device_errors("tree eval");
 }
 
 template <typename Real, int DIM>
@@ -726,14 +726,14 @@ void Tree<Real, DIM>::desort_potentials(Real *pot_src, Real *pot_trg) {
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::stage_charges(const Real *charge, const Real *normal) {
-    const cudaStream_t s = cuda_helpers::upload_stream();
+    const cudaStream_t s = helpers::upload_stream();
     if (charge_consumed_.get()) // the previous scatter is still reading the buffers being refilled
         DMK_CHECK_CUDA(cudaStreamWaitEvent(s, charge_consumed_, 0));
     d_charge_in_.upload_async(charge, n_src_local_ * charge_dof_, s);
     if (stresslet_)
         d_normal_in_.upload_async(normal, n_src_local_ * DIM, s);
     if (!charge_ready_.get())
-        charge_ready_ = cuda_helpers::DeviceEvent::disable_timing();
+        charge_ready_ = helpers::DeviceEvent::disable_timing();
     DMK_CHECK_CUDA(cudaEventRecord(charge_ready_, s));
     // From device memory the copy may still be reading the caller's arrays, which are theirs again on return.
     if (space_ == device_tree::MemSpace::Device)
@@ -754,7 +754,7 @@ void Tree<Real, DIM>::scatter_charges() {
         dev_tree_->Broadcast("pdmk_normal");
     }
     if (!charge_consumed_.get())
-        charge_consumed_ = cuda_helpers::DeviceEvent::disable_timing();
+        charge_consumed_ = helpers::DeviceEvent::disable_timing();
     DMK_CHECK_CUDA(cudaEventRecord(charge_consumed_, 0));
 }
 
@@ -762,7 +762,7 @@ template <typename Real, int DIM>
 void Tree<Real, DIM>::bind_charges() {
     // Sync streams to avoid race from stream 0: the particles and charges were placed on it, and the
     // non-blocking eval streams do not wait on it.
-    const auto placed = cuda_helpers::DeviceEvent::disable_timing();
+    const auto placed = helpers::DeviceEvent::disable_timing();
     DMK_CHECK_CUDA(cudaEventRecord(placed, 0));
     DMK_CHECK_CUDA(cudaStreamWaitEvent(state_->direct_stream, placed, 0));
     DMK_CHECK_CUDA(cudaStreamWaitEvent(state_->downward_stream, placed, 0));
@@ -786,7 +786,7 @@ void Tree<Real, DIM>::update_charges(const Real *charge, const Real *normal) {
     stage_charges(charge, normal);
     scatter_charges();
     bind_charges();
-    cuda_helpers::check_device_errors("tree update_charges");
+    helpers::check_device_errors("tree update_charges");
 }
 
 template class Tree<float, 2>;
@@ -794,4 +794,4 @@ template class Tree<float, 3>;
 template class Tree<double, 2>;
 template class Tree<double, 3>;
 
-} // namespace dmk::cuda::pt
+} // namespace dmk::gpu::pt
