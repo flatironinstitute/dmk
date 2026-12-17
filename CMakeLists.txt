@@ -399,6 +399,7 @@ if (DMK_GPU_OFFLOAD)
       target_compile_options(DMKOBJS_GPU_DEVICE PRIVATE -fopenmp)
     endif()
   else()
+    target_link_libraries(DMKOBJS_GPU_DEVICE PRIVATE CCCL::CCCL)
     target_compile_options(DMKOBJS_GPU_DEVICE PRIVATE --expt-relaxed-constexpr
       $<$<BOOL:${DMK_HAVE_OPENMP}>:-Xcompiler=-fopenmp>
       $<$<CONFIG:Debug,RelWithDebInfo>:-lineinfo>)
