@@ -359,6 +359,8 @@ add_library(dmk_bootstrap STATIC)
 target_link_libraries(dmk_bootstrap PUBLIC DMKOBJS_BOOTSTRAP)
 
 if (DMK_GPU_OFFLOAD)
+  # The shared GPU helpers include <cuda/runtime.hpp>.
+  target_include_directories(dmk_internal INTERFACE ${PROJECT_SOURCE_DIR}/src)
   add_library(DMKOBJS_CUDA OBJECT
               src/cuda/esp/esp_gpu.cpp
               src/cuda/esp/short_range.cpp

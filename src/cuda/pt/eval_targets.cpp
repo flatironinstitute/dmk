@@ -8,7 +8,7 @@
 #include <dmk.h>
 #include <dmk/cuda/eval_targets_kernelargs.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <sstream>
 #include <stdexcept>
@@ -37,7 +37,7 @@ std::size_t eval_shared_bytes(int dim, int n_order, std::size_t sizeof_real) {
 
 template <typename Real, int DIM>
 void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int eval_level, int n_charge_dim,
-                      cudaStream_t stream) {
+                      gpuStream_t stream) {
     if (args.n_eval_boxes == 0)
         return;
     const int n_order = args.n_order;
@@ -45,7 +45,7 @@ void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int
     const std::size_t smem_bytes = eval_shared_bytes(DIM, n_order, sizeof(Real));
     const int smem_coeffs = smem_bytes <= device_max_shared_bytes() ? 1 : 0;
 
-    auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+    auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
         JitKey key;
         key.name = "PtEvalTargetsByBoxKernel";
         key.real = jit_real_name<Real>();
@@ -77,7 +77,7 @@ void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int
         return;
     }
 
-    const cudaDeviceProp &prop = device_prop();
+    const gpuDeviceProp &prop = device_prop();
 
     const std::vector<TuningParameter> space{{"BLOCK_SIZE", {128, 256, 512}},
                                              {"TARGETS_PER_THREAD", {1, 2, 3, 4, 6, 8}}};
@@ -94,7 +94,7 @@ void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int
 } // namespace
 
 template <typename Real, int DIM>
-void eval_targets(State<Real, DIM> &s, cudaStream_t stream) {
+void eval_targets(State<Real, DIM> &s, gpuStream_t stream) {
     auto &o = s.outputs;
     auto &f = s.fourier;
     auto &w = s.worklists;
@@ -133,9 +133,9 @@ void eval_targets(State<Real, DIM> &s, cudaStream_t stream) {
     }
 }
 
-template void eval_targets<float, 2>(State<float, 2> &, cudaStream_t);
-template void eval_targets<float, 3>(State<float, 3> &, cudaStream_t);
-template void eval_targets<double, 2>(State<double, 2> &, cudaStream_t);
-template void eval_targets<double, 3>(State<double, 3> &, cudaStream_t);
+template void eval_targets<float, 2>(State<float, 2> &, gpuStream_t);
+template void eval_targets<float, 3>(State<float, 3> &, gpuStream_t);
+template void eval_targets<double, 2>(State<double, 2> &, gpuStream_t);
+template void eval_targets<double, 3>(State<double, 3> &, gpuStream_t);
 
 } // namespace dmk::gpu::pt

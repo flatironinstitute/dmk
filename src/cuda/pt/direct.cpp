@@ -11,7 +11,7 @@
 #include <dmk/cuda/helpers.hpp>
 #include <dmk/direct.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -118,7 +118,7 @@ int eval_level_for(dmk_eval_type ev) {
 } // namespace
 
 template <typename Real, int DIM>
-void direct(State<Real, DIM> &s, cudaStream_t stream) {
+void direct(State<Real, DIM> &s, gpuStream_t stream) {
     const int n_work = static_cast<int>(s.topology.d_direct_work.size());
     if (n_work == 0)
         return;
@@ -189,7 +189,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
         d_cull_stats = static_cast<unsigned long long *>(
             helpers::pool_alloc(kCullStats * sizeof(unsigned long long), stream));
     if (prefilter_stats)
-        DMK_CHECK_CUDA(cudaMemsetAsync(d_cull_stats, 0, kCullStats * sizeof(unsigned long long), stream));
+        DMK_CHECK_GPU(gpuMemsetAsync(d_cull_stats, 0, kCullStats * sizeof(unsigned long long), stream));
 
     // Common args; the src/trg sides differ only in the target/pot fields.
     dmk::gpu::DirectByBoxArgs<Real> base;
@@ -235,14 +235,14 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     static std::map<std::string, std::pair<std::shared_ptr<jit::JitKernel>, TuningParams>> plans;
 
     auto launch_with = [&](const std::shared_ptr<jit::JitKernel> &kernel, const TuningParams &config,
-                           const dmk::gpu::DirectByBoxArgs<Real> &args, cudaStream_t st) {
+                           const dmk::gpu::DirectByBoxArgs<Real> &args, gpuStream_t st) {
         if (args.n_work == 0)
             return;
         // N3L adds into its targets from other blocks, so the output starts from zero. Only the
         // src pass runs it.
         const bool n3l = config.count("N3L") && config.at("N3L");
         if (n3l)
-            DMK_CHECK_CUDA(cudaMemsetAsync(args.pot_flat, 0, s.outputs.pot_src_size * sizeof(Real), st));
+            DMK_CHECK_GPU(gpuMemsetAsync(args.pot_flat, 0, s.outputs.pot_src_size * sizeof(Real), st));
         const std::size_t shared_bytes =
             shared_bytes_for(config.at("SRC_TILE"), config.at("BLOCK_SIZE"), config.at("TARGETS_PER_THREAD"), n3l);
         const int bpb = config.count("BOXES_PER_BLOCK") ? config.at("BOXES_PER_BLOCK") : 1;
@@ -347,7 +347,7 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
                 key, [&] { return make_stage_source("pt/direct.cu", key, prelude, "PtDirect"); });
         };
 
-        const cudaDeviceProp &prop = device_prop();
+        const gpuDeviceProp &prop = device_prop();
         const std::size_t max_shared = device_max_shared_bytes();
 
         std::vector<TuningParameter> space{
@@ -380,8 +380,8 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
             return shared_bytes_for(st, bs, tg, n3l) <= max_shared;
         };
         const auto benchmark = [&](const TuningParams &p) {
-            return jit::benchmark_cuda_ms(stream, jit::CudaBenchmarkOptions{},
-                                          [&](cudaStream_t bs) { launch_with(get_kernel(p), p, bench_args, bs); });
+            return jit::benchmark_gpu_ms(stream, jit::GpuBenchmarkOptions{},
+                                         [&](gpuStream_t bs) { launch_with(get_kernel(p), p, bench_args, bs); });
         };
 
         // The stats kernel recomputes every pair distance to measure what the cull *should*
@@ -410,8 +410,8 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
 
     if (prefilter_stats && plan.first) {
         unsigned long long h[kCullStats] = {};
-        DMK_CHECK_CUDA(cudaStreamSynchronize(stream));
-        DMK_CHECK_CUDA(cudaMemcpy(h, d_cull_stats, sizeof(h), cudaMemcpyDeviceToHost));
+        DMK_CHECK_GPU(gpuStreamSynchronize(stream));
+        DMK_CHECK_GPU(gpuMemcpy(h, d_cull_stats, sizeof(h), gpuMemcpyDeviceToHost));
         const double scanned = double(h[0]); // per (source, cull group)
         const double sources = scanned / n_cull_groups;
         const auto pct = [](double num, double den) { return den > 0 ? 100.0 * num / den : 0.0; };
@@ -437,9 +437,9 @@ void direct(State<Real, DIM> &s, cudaStream_t stream) {
     }
 }
 
-template void direct<float, 2>(State<float, 2> &, cudaStream_t);
-template void direct<float, 3>(State<float, 3> &, cudaStream_t);
-template void direct<double, 2>(State<double, 2> &, cudaStream_t);
-template void direct<double, 3>(State<double, 3> &, cudaStream_t);
+template void direct<float, 2>(State<float, 2> &, gpuStream_t);
+template void direct<float, 3>(State<float, 3> &, gpuStream_t);
+template void direct<double, 2>(State<double, 2> &, gpuStream_t);
+template void direct<double, 3>(State<double, 3> &, gpuStream_t);
 
 } // namespace dmk::gpu::pt

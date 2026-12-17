@@ -16,7 +16,7 @@
 #include <span>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 #include <dmk.h>
 #include <dmk/cuda/helpers.hpp>
 #include <dmk/cuda/shift_pw_kernelargs.hpp>
@@ -340,8 +340,8 @@ struct State {
 
     /// Direct runs concurrently with the upward+downward chain; eval waits on both via events.
     /// Process-wide streams, see helpers::direct_stream.
-    cudaStream_t direct_stream = nullptr;
-    cudaStream_t downward_stream = nullptr;
+    gpuStream_t direct_stream = nullptr;
+    gpuStream_t downward_stream = nullptr;
 
     /// Upload raw (user-order) charges/normals and sort them onto the tree.
     /// Charges, and for the stresslet normals, as device pointers in the tree's particle order.

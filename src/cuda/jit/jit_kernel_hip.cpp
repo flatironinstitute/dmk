@@ -46,7 +46,7 @@ void JitKernel::unload() noexcept {
     }
 }
 
-void JitKernel::launch_impl(dim3 grid, dim3 block, size_t shared_bytes, Stream stream, void **kernel_args) const {
+void JitKernel::launch_impl(dim3 grid, dim3 block, size_t shared_bytes, gpuStream_t stream, void **kernel_args) const {
     hipError_t res = hipModuleLaunchKernel(function_, grid.x, grid.y, grid.z, block.x, block.y, block.z,
                                            static_cast<unsigned int>(shared_bytes), stream,
                                            kernel_args, nullptr);

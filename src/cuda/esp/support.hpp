@@ -32,7 +32,7 @@ enum : int {
 int esp_projector_for(dmk_ikernel kernel);
 
 template <typename Real>
-void launch_stage(int stage, int n_elems, EspSupportArgs<Real, ComplexT<Real>> &a, cudaStream_t stream,
+void launch_stage(int stage, int n_elems, EspSupportArgs<Real, ComplexT<Real>> &a, gpuStream_t stream,
                   int projector = kEspProjScalar);
 
 // Builds the cell list into GpuState-owned scratch: CSR cell_start, the cell-sorted xs/ys/zs/qs,

@@ -8,7 +8,7 @@
 #include <dmk/cuda/self_correction_kernelargs.hpp>
 #include <dmk/direct.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 namespace dmk::gpu::pt {
 namespace {
@@ -18,7 +18,7 @@ using jit::JitCache;
 using jit::JitKey;
 
 template <typename Real>
-void launch_self_correction(JitCache &cache, const dmk::gpu::SelfCorrectionArgs<Real> &args, cudaStream_t stream) {
+void launch_self_correction(JitCache &cache, const dmk::gpu::SelfCorrectionArgs<Real> &args, gpuStream_t stream) {
     if (args.n_direct_work == 0)
         return;
     constexpr int BLOCK = 128;
@@ -35,7 +35,7 @@ void launch_self_correction(JitCache &cache, const dmk::gpu::SelfCorrectionArgs<
 } // namespace
 
 template <typename Real, int DIM>
-void self_correction(State<Real, DIM> &s, cudaStream_t stream) {
+void self_correction(State<Real, DIM> &s, gpuStream_t stream) {
     auto &o = s.outputs;
     if (!o.pot_src_size || !s.worklists.d_self_correction_work.size())
         return;
@@ -59,9 +59,9 @@ void self_correction(State<Real, DIM> &s, cudaStream_t stream) {
     launch_self_correction<Real>(sc_cache, sc, stream);
 }
 
-template void self_correction<float, 2>(State<float, 2> &, cudaStream_t);
-template void self_correction<float, 3>(State<float, 3> &, cudaStream_t);
-template void self_correction<double, 2>(State<double, 2> &, cudaStream_t);
-template void self_correction<double, 3>(State<double, 3> &, cudaStream_t);
+template void self_correction<float, 2>(State<float, 2> &, gpuStream_t);
+template void self_correction<float, 3>(State<float, 3> &, gpuStream_t);
+template void self_correction<double, 2>(State<double, 2> &, gpuStream_t);
+template void self_correction<double, 3>(State<double, 3> &, gpuStream_t);
 
 } // namespace dmk::gpu::pt

@@ -1,17 +1,16 @@
 #ifndef DMK_CUDA_HELPERS_HPP
 #define DMK_CUDA_HELPERS_HPP
 
-// Tiny utilities used by every cuda_*.cpp orchestrator. Header-only so each
+// Tiny utilities used by the GPU orchestrators. Header-only so each
 // translation unit gets its own copies — no ODR concerns since everything is
 // inline / template / static.
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cuda_runtime_api.h>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -23,11 +22,11 @@
 
 namespace dmk::gpu::helpers {
 
-#define DMK_CHECK_CUDA(expr)                                                                                           \
+#define DMK_CHECK_GPU(expr)                                                                                            \
     do {                                                                                                               \
-        cudaError_t _e = (expr);                                                                                       \
-        if (_e != cudaSuccess)                                                                                         \
-            throw std::runtime_error(std::string("CUDA error: ") + cudaGetErrorString(_e));                            \
+        const ::dmk::gpu::gpuError_t _e = (expr);                                                                      \
+        if (_e != ::dmk::gpu::gpuSuccess)                                                                              \
+            throw std::runtime_error(std::string("GPU error: ") + ::dmk::gpu::gpuGetErrorString(_e));                  \
     } while (0)
 
 // Makes `device` current for the lifetime of the guard and restores the caller's device
@@ -36,12 +35,12 @@ namespace dmk::gpu::helpers {
 class ScopedDevice {
   public:
     explicit ScopedDevice(int device) noexcept {
-        if (cudaGetDevice(&previous_) == cudaSuccess && device != previous_)
-            restore_ = cudaSetDevice(device) == cudaSuccess;
+        if (gpuGetDevice(&previous_) == gpuSuccess && device != previous_)
+            restore_ = gpuSetDevice(device) == gpuSuccess;
     }
     ~ScopedDevice() {
         if (restore_)
-            cudaSetDevice(previous_);
+            gpuSetDevice(previous_);
     }
     ScopedDevice(const ScopedDevice &) = delete;
     ScopedDevice &operator=(const ScopedDevice &) = delete;
@@ -54,23 +53,20 @@ class ScopedDevice {
 // Runtime-API launches record a fault here instead of returning it; call from an entry
 // point that has already synced.
 inline void check_device_errors(const char *where) {
-    const cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess)
-        throw std::runtime_error(std::string("CUDA error at ") + where + ": " + cudaGetErrorString(err));
+    const gpuError_t err = gpuGetLastError();
+    if (err != gpuSuccess)
+        throw std::runtime_error(std::string("GPU error at ") + where + ": " + gpuGetErrorString(err));
 }
 
-// Device memory is carved from cudaMalloc slabs. We use cudaMalloc rather than cudaMallocAsync
-// because at the time of writing, there is no real supported way to pass async memory directly
-// between GPUs. With a managed cudaMalloc pool, the memory a CUDA-aware MPI can hand to a peer
-// process or the NIC as is rather than copying it through buffers of its own. A slab serves one
-// stream, so a freed block is reused only in that stream's order; the caller must not free a block
-// another stream is still using. Slabs go back to the driver only when an allocation would
-// otherwise fail, since cudaFree drains the device. Not thread-safe, and single-device by
-// construction
+// Allocate slabs with gpuMalloc so GPU-aware MPI can use them for direct transfers.
+// Each slab serves one stream. A freed block is reused only in that stream's order.
+// The caller must ensure other streams have finished using the block before freeing it.
+// To avoid synchronizing the device, release idle slabs only on allocation failure.
+// The pool is single-device and is not thread-safe.
 struct DeviceBlock {
     char *p;
     std::size_t bytes;
-    cudaStream_t stream;
+    gpuStream_t stream;
     bool free;
     DeviceBlock *prev, *next; // neighbours in the same slab
 };
@@ -98,10 +94,10 @@ inline DevicePool &device_pool() {
 }
 
 // The tag for allocations whose consumer stream is not known at the call site; no work runs on it.
-inline cudaStream_t alloc_stream() {
-    static cudaStream_t stream = [] {
-        cudaStream_t s = nullptr;
-        DMK_CHECK_CUDA(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+inline gpuStream_t alloc_stream() {
+    static gpuStream_t stream = [] {
+        gpuStream_t s = nullptr;
+        DMK_CHECK_GPU(gpuStreamCreateWithFlags(&s, gpuStreamNonBlocking));
         return s;
     }();
     return stream;
@@ -116,12 +112,12 @@ inline void pool_release_idle() {
             continue;
         }
         it = free.erase(it);
-        cudaFree(b->p);
+        gpuFree(b->p);
         delete b;
     }
 }
 
-inline void *pool_alloc(std::size_t bytes, cudaStream_t stream) {
+inline void *pool_alloc(std::size_t bytes, gpuStream_t stream) {
     if (!bytes)
         return nullptr;
     constexpr std::size_t align = 512, slab_min = std::size_t(64) << 20, slab_align = std::size_t(2) << 20;
@@ -135,10 +131,10 @@ inline void *pool_alloc(std::size_t bytes, cudaStream_t stream) {
     } else {
         const std::size_t size = (std::max(bytes, slab_min) + slab_align - 1) / slab_align * slab_align;
         char *p = nullptr;
-        if (cudaMalloc(&p, size) != cudaSuccess) {
-            cudaGetLastError();
+        if (gpuMalloc(&p, size) != gpuSuccess) {
+            gpuGetLastError();
             pool_release_idle();
-            DMK_CHECK_CUDA(cudaMalloc(&p, size));
+            DMK_CHECK_GPU(gpuMalloc(&p, size));
         }
         b = new DeviceBlock{p, size, stream, true, nullptr, nullptr};
     }
@@ -204,7 +200,7 @@ inline std::pair<char *, std::size_t> pinned_alloc(std::size_t bytes) {
             return {static_cast<char *>(block.first), block.second};
         }
     void *p = nullptr;
-    if (cudaMallocHost(&p, bytes) != cudaSuccess)
+    if (gpuMallocHost(&p, bytes) != gpuSuccess)
         return {nullptr, 0};
     return {static_cast<char *>(p), bytes};
 }
@@ -220,7 +216,7 @@ inline void pinned_free(char *p, std::size_t bytes) {
     for (const auto &b : pool)
         held += b.second;
     if (held > retain_max) {
-        cudaFreeHost(p);
+        gpuFreeHost(p);
         return;
     }
     pool.emplace_back(p, bytes);
@@ -228,10 +224,10 @@ inline void pinned_free(char *p, std::size_t bytes) {
 
 // Stream for caller-buffer uploads that should cross while other work runs. Non-blocking, so it
 // never waits on the legacy stream; consumers wait on an event instead.
-inline cudaStream_t upload_stream() {
-    static cudaStream_t stream = [] {
-        cudaStream_t s = nullptr;
-        DMK_CHECK_CUDA(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+inline gpuStream_t upload_stream() {
+    static gpuStream_t stream = [] {
+        gpuStream_t s = nullptr;
+        DMK_CHECK_GPU(gpuStreamCreateWithFlags(&s, gpuStreamNonBlocking));
         return s;
     }();
     return stream;
@@ -239,10 +235,10 @@ inline cudaStream_t upload_stream() {
 
 // The two streams every State runs its eval on. Process-wide, like the pool: a tree is a
 // one-device object and creating a pair per tree was measurable in the build.
-inline cudaStream_t direct_stream() {
-    static cudaStream_t stream = [] {
-        cudaStream_t s = nullptr;
-        DMK_CHECK_CUDA(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+inline gpuStream_t direct_stream() {
+    static gpuStream_t stream = [] {
+        gpuStream_t s = nullptr;
+        DMK_CHECK_GPU(gpuStreamCreateWithFlags(&s, gpuStreamNonBlocking));
         return s;
     }();
     return stream;
@@ -250,19 +246,19 @@ inline cudaStream_t direct_stream() {
 // Priority only biases which of the *ready* blocks the scheduler picks next; it never preempts. The
 // near-field kernel's blocks would otherwise hold every SM until they tail off, starving the
 // far-field chain for most of the eval even though it is enqueued at the same time.
-inline cudaStream_t downward_stream() {
-    static cudaStream_t stream = [] {
-        cudaStream_t s = nullptr;
+inline gpuStream_t downward_stream() {
+    static gpuStream_t stream = [] {
+        gpuStream_t s = nullptr;
         int least = 0, greatest = 0;
-        DMK_CHECK_CUDA(cudaDeviceGetStreamPriorityRange(&least, &greatest));
-        DMK_CHECK_CUDA(cudaStreamCreateWithPriority(&s, cudaStreamNonBlocking, greatest));
+        DMK_CHECK_GPU(gpuDeviceGetStreamPriorityRange(&least, &greatest));
+        DMK_CHECK_GPU(gpuStreamCreateWithPriority(&s, gpuStreamNonBlocking, greatest));
         return s;
     }();
     return stream;
 }
 
 // RAII wrapper around a pooled device region. Move-only. Must not have static storage duration:
-// the destructor frees, and a free from a static destructor reaches a CUDA context that may
+// the destructor frees, and a free from a static destructor reaches a GPU context that may
 // already be gone. `resize()` is a
 // no-op if the requested size matches what's already allocated, otherwise it
 // frees and re-allocates (no realloc — caller's responsibility if old data
@@ -307,7 +303,7 @@ class DeviceBuffer {
     }
 
     // For a buffer used on one known stream: once freed, it is reused only in that stream's order.
-    void resize(std::size_t n, cudaStream_t stream) {
+    void resize(std::size_t n, gpuStream_t stream) {
         if (n == n_ && owned_)
             return;
         reset();
@@ -338,26 +334,26 @@ class DeviceBuffer {
     void upload(const T *src, std::size_t n) {
         resize(n);
         if (n)
-            DMK_CHECK_CUDA(cudaMemcpy(p_, src, n * sizeof(T), cudaMemcpyDefault));
+            DMK_CHECK_GPU(gpuMemcpy(p_, src, n * sizeof(T), gpuMemcpyDefault));
     }
-    void upload_async(const T *src, std::size_t n, cudaStream_t stream) {
+    void upload_async(const T *src, std::size_t n, gpuStream_t stream) {
         resize(n, stream);
         if (n)
-            DMK_CHECK_CUDA(cudaMemcpyAsync(p_, src, n * sizeof(T), cudaMemcpyDefault, stream));
+            DMK_CHECK_GPU(gpuMemcpyAsync(p_, src, n * sizeof(T), gpuMemcpyDefault, stream));
     }
     // Grow-only upload for reused scratch whose element count varies call-to-call
     // (e.g. per-launch arg arrays): grows the allocation to fit but never shrinks,
     // so a size that oscillates does not free/realloc every call.
     // size() reflects capacity after this, not the last upload's count.
-    void upload_async_grow(const T *src, std::size_t n, cudaStream_t stream) {
+    void upload_async_grow(const T *src, std::size_t n, gpuStream_t stream) {
         if (n > n_)
             resize(n, stream);
         if (n)
-            DMK_CHECK_CUDA(cudaMemcpyAsync(p_, src, n * sizeof(T), cudaMemcpyHostToDevice, stream));
+            DMK_CHECK_GPU(gpuMemcpyAsync(p_, src, n * sizeof(T), gpuMemcpyHostToDevice, stream));
     }
-    void zero_async(cudaStream_t stream = 0) {
+    void zero_async(gpuStream_t stream = 0) {
         if (n_)
-            DMK_CHECK_CUDA(cudaMemsetAsync(p_, 0, n_ * sizeof(T), stream));
+            DMK_CHECK_GPU(gpuMemsetAsync(p_, 0, n_ * sizeof(T), stream));
     }
 
     T *data() { return p_; }
@@ -372,7 +368,7 @@ class DeviceBuffer {
     bool owned_ = true; ///< false after adopt(): the region belongs to someone else
 };
 
-// RAII wrapper around a cudaStream. Default-constructed instance carries no
+// RAII wrapper around a GPU stream. Default-constructed instance carries no
 // stream (data() returns 0, the default-stream sentinel). Use the named
 // factory to create an owned non-blocking stream.
 class DeviceStream {
@@ -394,7 +390,7 @@ class DeviceStream {
 
     static DeviceStream non_blocking() {
         DeviceStream s;
-        DMK_CHECK_CUDA(cudaStreamCreateWithFlags(&s.s_, cudaStreamNonBlocking));
+        DMK_CHECK_GPU(gpuStreamCreateWithFlags(&s.s_, gpuStreamNonBlocking));
         return s;
     }
 
@@ -402,31 +398,31 @@ class DeviceStream {
     static DeviceStream non_blocking_priority() {
         DeviceStream s;
         int least = 0, greatest = 0;
-        DMK_CHECK_CUDA(cudaDeviceGetStreamPriorityRange(&least, &greatest));
-        DMK_CHECK_CUDA(cudaStreamCreateWithPriority(&s.s_, cudaStreamNonBlocking, greatest));
+        DMK_CHECK_GPU(gpuDeviceGetStreamPriorityRange(&least, &greatest));
+        DMK_CHECK_GPU(gpuStreamCreateWithPriority(&s.s_, gpuStreamNonBlocking, greatest));
         return s;
     }
 
     void sync() {
         if (s_)
-            DMK_CHECK_CUDA(cudaStreamSynchronize(s_));
+            DMK_CHECK_GPU(gpuStreamSynchronize(s_));
     }
 
     void reset() {
         if (s_) {
-            cudaStreamDestroy(s_);
+            gpuStreamDestroy(s_);
             s_ = nullptr;
         }
     }
 
-    cudaStream_t get() const { return s_; }
-    operator cudaStream_t() const { return s_; }
+    gpuStream_t get() const { return s_; }
+    operator gpuStream_t() const { return s_; }
 
   private:
-    cudaStream_t s_ = nullptr;
+    gpuStream_t s_ = nullptr;
 };
 
-// RAII wrapper around a cudaEvent. Default-constructed = no event.
+// RAII wrapper around a GPU event. Default-constructed = no event.
 class DeviceEvent {
   public:
     DeviceEvent() = default;
@@ -446,22 +442,22 @@ class DeviceEvent {
 
     static DeviceEvent disable_timing() {
         DeviceEvent e;
-        DMK_CHECK_CUDA(cudaEventCreateWithFlags(&e.e_, cudaEventDisableTiming));
+        DMK_CHECK_GPU(gpuEventCreateWithFlags(&e.e_, gpuEventDisableTiming));
         return e;
     }
 
     void reset() {
         if (e_) {
-            cudaEventDestroy(e_);
+            gpuEventDestroy(e_);
             e_ = nullptr;
         }
     }
 
-    cudaEvent_t get() const { return e_; }
-    operator cudaEvent_t() const { return e_; }
+    gpuEvent_t get() const { return e_; }
+    operator gpuEvent_t() const { return e_; }
 
   private:
-    cudaEvent_t e_ = nullptr;
+    gpuEvent_t e_ = nullptr;
 };
 
 // Typed complex used inside device kernels. ABI-compatible with float2/double2
@@ -513,7 +509,7 @@ inline void dump_device_buffer_to_file(const std::string &filepath, const T *d_p
     if (!d_ptr || n == 0)
         return;
     std::vector<T> host(n);
-    DMK_CHECK_CUDA(cudaMemcpy(host.data(), d_ptr, n * sizeof(T), cudaMemcpyDeviceToHost));
+    DMK_CHECK_GPU(gpuMemcpy(host.data(), d_ptr, n * sizeof(T), gpuMemcpyDeviceToHost));
     std::ofstream fout(filepath, std::ios::binary);
     const int64_t dimensions = 1;
     const uint64_t n_elems = n;

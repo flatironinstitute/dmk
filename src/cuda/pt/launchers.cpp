@@ -1,7 +1,7 @@
 #include "launchers.hpp"
 
 #include <cuda.h>
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -27,19 +27,19 @@ std::map<std::string, TuningParams> &tune_cache() {
 
 } // namespace
 
-const cudaDeviceProp &device_prop() {
-    static const cudaDeviceProp prop = [] {
+const gpuDeviceProp &device_prop() {
+    static const gpuDeviceProp prop = [] {
         int device = 0;
-        cudaGetDevice(&device);
-        cudaDeviceProp p{};
-        cudaGetDeviceProperties(&p, device);
+        gpuGetDevice(&device);
+        gpuDeviceProp p{};
+        gpuGetDeviceProperties(&p, device);
         return p;
     }();
     return prop;
 }
 
 std::size_t device_max_shared_bytes() {
-    const cudaDeviceProp &p = device_prop();
+    const gpuDeviceProp &p = device_prop();
     return p.sharedMemPerBlockOptin > 0 ? std::size_t(p.sharedMemPerBlockOptin) : std::size_t(p.sharedMemPerBlock);
 }
 
@@ -49,7 +49,7 @@ long waves_octave(long blocks) {
 }
 
 int resident_blocks_per_sm(std::size_t shared_bytes, int block_size) {
-    const cudaDeviceProp &p = device_prop();
+    const gpuDeviceProp &p = device_prop();
     const int by_shared =
         shared_bytes ? int(std::size_t(p.sharedMemPerMultiprocessor) / shared_bytes) : p.maxBlocksPerMultiProcessor;
     return std::max(1, std::min(by_shared, p.maxThreadsPerMultiProcessor / block_size));

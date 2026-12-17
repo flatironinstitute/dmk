@@ -9,7 +9,7 @@
 #include <dmk.h>
 #include <dmk/cuda/charge2proxy_kernelargs.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <cstdlib>
 #include <sstream>
@@ -69,7 +69,7 @@ std::size_t c2p_shared_bytes(int n_order, int n_charge_dim, int chunk, std::size
 
 template <typename Real>
 void launch_zero_box_slabs(Real *flat, const long *offsets, const int *boxes, int n_boxes, int slab_reals,
-                           cudaStream_t stream) {
+                           gpuStream_t stream) {
     if (n_boxes == 0)
         return;
     constexpr int BLOCK = 256;
@@ -87,7 +87,7 @@ void launch_zero_box_slabs(Real *flat, const long *offsets, const int *boxes, in
 } // namespace
 
 template <typename Real, int DIM>
-void upward(State<Real, DIM> &s, cudaStream_t stream) {
+void upward(State<Real, DIM> &s, gpuStream_t stream) {
     if constexpr (DIM != 3) {
         throw std::runtime_error("pt::upward: long-range pipeline is 3D-only");
     } else {
@@ -128,7 +128,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
             const int *group_perm = w.d_c2p_group_perm.data();
             const int n_launch = w.n_c2p_groups;
 
-            auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+            auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
                 JitKey key;
                 key.name = "PtCharge2ProxyKernel";
                 key.real = jit_real_name<Real>();
@@ -163,7 +163,7 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
             if (auto cfg = autotune_cached(tk)) {
                 launch_one(*cfg, stream, false);
             } else {
-                const cudaDeviceProp &prop = device_prop();
+                const gpuDeviceProp &prop = device_prop();
                 const std::size_t max_shared = device_max_shared_bytes();
                 const int n_order = f.n_order;
                 const int n_charge_dim = a.n_charge_dim;
@@ -251,9 +251,9 @@ void upward(State<Real, DIM> &s, cudaStream_t stream) {
     }
 }
 
-template void upward<float, 2>(State<float, 2> &, cudaStream_t);
-template void upward<float, 3>(State<float, 3> &, cudaStream_t);
-template void upward<double, 2>(State<double, 2> &, cudaStream_t);
-template void upward<double, 3>(State<double, 3> &, cudaStream_t);
+template void upward<float, 2>(State<float, 2> &, gpuStream_t);
+template void upward<float, 3>(State<float, 3> &, gpuStream_t);
+template void upward<double, 2>(State<double, 2> &, gpuStream_t);
+template void upward<double, 3>(State<double, 3> &, gpuStream_t);
 
 } // namespace dmk::gpu::pt

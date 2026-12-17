@@ -146,7 +146,7 @@ void short_range_gpu(GpuState &gpu, int n, const Real *d_pos_aos, const Real *d_
         ensure_capacity(gpu.d_scratch_prune_stats, gpu.scratch_prune_stats_cap, 4 * sizeof(unsigned long long),
                         gpu.stream);
         d_prune_stats = reinterpret_cast<unsigned long long *>(gpu.d_scratch_prune_stats);
-        cudaMemsetAsync(d_prune_stats, 0, 4 * sizeof(unsigned long long), gpu.stream);
+        gpuMemsetAsync(d_prune_stats, 0, 4 * sizeof(unsigned long long), gpu.stream);
     }
 
     // Yukawa is the only kernel for which fparam and r_c matter.

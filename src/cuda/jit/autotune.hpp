@@ -1,8 +1,7 @@
 #pragma once
 
+#include <cuda/runtime.hpp>
 #include <dmk/cuda/helpers.hpp>
-
-#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -39,7 +38,7 @@ struct CachedTuneResult {
     TuningParams params;
 };
 
-struct CudaBenchmarkOptions {
+struct GpuBenchmarkOptions {
     int warmup = 2;
     /// Timed as one block; timing launches individually lets the GPU idle down between them.
     int batch_launches = 5;
@@ -113,7 +112,7 @@ void log_tune_settle(const std::string &kernel, int rounds, double runtime_ms);
 void log_tune_result(const std::string &kernel, const TuningParams &params, double runtime_ms, std::size_t n_candidates,
                      std::size_t n_raw, double compile_s, double bench_s);
 
-void check_cuda(cudaError_t err, const char *where);
+void check_gpu(gpuError_t err, const char *where);
 
 template <typename Real>
 class AutotuneDeviceRangeSnapshot {
@@ -141,9 +140,9 @@ class AutotuneDeviceRangeSnapshot {
 
     ~AutotuneDeviceRangeSnapshot() { release(); }
 
-    void restore(cudaStream_t stream) const {
-        check_cuda(cudaMemcpyAsync(base_ + offset_, data_, count_ * sizeof(Real), cudaMemcpyDeviceToDevice, stream),
-                   "AutotuneDeviceRangeSnapshot restore");
+    void restore(gpuStream_t stream) const {
+        check_gpu(gpuMemcpyAsync(base_ + offset_, data_, count_ * sizeof(Real), gpuMemcpyDeviceToDevice, stream),
+                  "AutotuneDeviceRangeSnapshot restore");
     }
 
   private:
@@ -163,7 +162,7 @@ using AutotuneDeviceRangeSnapshots = std::vector<AutotuneDeviceRangeSnapshot<Rea
 
 template <typename Real>
 AutotuneDeviceRangeSnapshots<Real> make_device_range_snapshots(std::vector<std::pair<Real *, long>> ranges,
-                                                               std::size_t count, cudaStream_t stream) {
+                                                               std::size_t count, gpuStream_t stream) {
     ranges.erase(std::remove_if(ranges.begin(), ranges.end(),
                                 [](const auto &range) { return range.first == nullptr || range.second < 0; }),
                  ranges.end());
@@ -181,25 +180,25 @@ AutotuneDeviceRangeSnapshots<Real> make_device_range_snapshots(std::vector<std::
     for (const auto &[base, offset] : ranges) {
         Real *saved = static_cast<Real *>(helpers::pool_alloc(count * sizeof(Real), stream));
         snapshots.emplace_back(base, offset, count, saved); // owns it from here, so a failed copy still frees it
-        check_cuda(cudaMemcpyAsync(saved, base + offset, count * sizeof(Real), cudaMemcpyDeviceToDevice, stream),
-                   "make_device_range_snapshots cudaMemcpyAsync");
+        check_gpu(gpuMemcpyAsync(saved, base + offset, count * sizeof(Real), gpuMemcpyDeviceToDevice, stream),
+                  "make_device_range_snapshots gpuMemcpyAsync");
     }
 
-    check_cuda(cudaStreamSynchronize(stream), "make_device_range_snapshots sync");
+    check_gpu(gpuStreamSynchronize(stream), "make_device_range_snapshots sync");
     return snapshots;
 }
 
 template <typename Real>
-void restore_device_range_snapshots(const AutotuneDeviceRangeSnapshots<Real> &snapshots, cudaStream_t stream) {
+void restore_device_range_snapshots(const AutotuneDeviceRangeSnapshots<Real> &snapshots, gpuStream_t stream) {
     for (const auto &snapshot : snapshots) {
         snapshot.restore(stream);
     }
-    check_cuda(cudaStreamSynchronize(stream), "restore_device_range_snapshots sync");
+    check_gpu(gpuStreamSynchronize(stream), "restore_device_range_snapshots sync");
 }
 
 template <class Launch>
-void invoke_cuda_launch(Launch &launch, cudaStream_t stream) {
-    if constexpr (std::is_invocable_v<Launch &, cudaStream_t>) {
+void invoke_gpu_launch(Launch &launch, gpuStream_t stream) {
+    if constexpr (std::is_invocable_v<Launch &, gpuStream_t>) {
         launch(stream);
     } else {
         launch();
@@ -209,38 +208,38 @@ void invoke_cuda_launch(Launch &launch, cudaStream_t stream) {
 /// Mean over one batch. Taking the fastest of several batches instead rewards whichever
 /// candidate boosts highest, which is not how these kernels run.
 template <class Launch>
-double benchmark_cuda_ms(cudaStream_t stream, const CudaBenchmarkOptions &options, Launch &&launch) {
+double benchmark_gpu_ms(gpuStream_t stream, const GpuBenchmarkOptions &options, Launch &&launch) {
     if (options.warmup < 0 || options.batch_launches <= 0) {
-        throw std::runtime_error("benchmark_cuda_ms: invalid benchmark options");
+        throw std::runtime_error("benchmark_gpu_ms: invalid benchmark options");
     }
 
     for (int i = 0; i < options.warmup; ++i) {
-        invoke_cuda_launch(launch, stream);
+        invoke_gpu_launch(launch, stream);
     }
-    check_cuda(cudaStreamSynchronize(stream), "benchmark_cuda_ms warmup sync");
+    check_gpu(gpuStreamSynchronize(stream), "benchmark_gpu_ms warmup sync");
 
-    cudaEvent_t start = nullptr;
-    cudaEvent_t stop = nullptr;
-    check_cuda(cudaEventCreate(&start), "cudaEventCreate(start)");
-    check_cuda(cudaEventCreate(&stop), "cudaEventCreate(stop)");
+    gpuEvent_t start = nullptr;
+    gpuEvent_t stop = nullptr;
+    check_gpu(gpuEventCreate(&start), "gpuEventCreate(start)");
+    check_gpu(gpuEventCreate(&stop), "gpuEventCreate(stop)");
 
     float elapsed_ms = 0.0f;
     try {
-        check_cuda(cudaEventRecord(start, stream), "cudaEventRecord(start)");
+        check_gpu(gpuEventRecord(start, stream), "gpuEventRecord(start)");
         for (int i = 0; i < options.batch_launches; ++i) {
-            invoke_cuda_launch(launch, stream);
+            invoke_gpu_launch(launch, stream);
         }
-        check_cuda(cudaEventRecord(stop, stream), "cudaEventRecord(stop)");
-        check_cuda(cudaEventSynchronize(stop), "cudaEventSynchronize(stop)");
-        check_cuda(cudaEventElapsedTime(&elapsed_ms, start, stop), "cudaEventElapsedTime");
+        check_gpu(gpuEventRecord(stop, stream), "gpuEventRecord(stop)");
+        check_gpu(gpuEventSynchronize(stop), "gpuEventSynchronize(stop)");
+        check_gpu(gpuEventElapsedTime(&elapsed_ms, start, stop), "gpuEventElapsedTime");
     } catch (...) {
-        cudaEventDestroy(stop);
-        cudaEventDestroy(start);
+        gpuEventDestroy(stop);
+        gpuEventDestroy(start);
         throw;
     }
 
-    check_cuda(cudaEventDestroy(stop), "cudaEventDestroy(stop)");
-    check_cuda(cudaEventDestroy(start), "cudaEventDestroy(start)");
+    check_gpu(gpuEventDestroy(stop), "gpuEventDestroy(stop)");
+    check_gpu(gpuEventDestroy(start), "gpuEventDestroy(start)");
 
     return static_cast<double>(elapsed_ms) / options.batch_launches;
 }

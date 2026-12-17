@@ -1,23 +1,11 @@
 #include "jit_cache.hpp"
 
+#include <cuda/runtime.hpp>
+
 namespace dmk::gpu::jit {
 
 DeviceArchitecture query_device_architecture() {
-#ifdef DMK_GPU_BACKEND_HIP // Eww backend selection ifdefs in my code blah blah blah. I don't feel like having three files for one function.
-    int device;
-    auto err = hipGetDevice(&device);
-    if (err != hipSuccess) {
-        throw std::runtime_error(std::string("hipGetDevice failed: ") + hipGetErrorString(err));
-    }
-
-    hipDeviceProp_t prop{};
-    err = hipGetDeviceProperties(&prop, device);
-    if (err != hipSuccess) {
-        throw std::runtime_error(std::string("hipGetDeviceProperties failed: ") + hipGetErrorString(err));
-    }
-
-    return {.gpu_vendor = GpuVendor::AMD, .target = prop.gcnArchName, .warp_size = prop.warpSize};
-#else
+#ifndef DMK_GPU_BACKEND_HIP
     CUresult res = cuInit(0);
 
     if (res != CUDA_SUCCESS) {
@@ -29,19 +17,23 @@ DeviceArchitecture query_device_architecture() {
         throw std::runtime_error(std::string("cuInit failed: ") + (name ? name : "<unknown>") + ": " +
                                  (msg ? msg : "<no message>"));
     }
+#endif
 
     int device;
-    cudaDeviceProp prop{};
-    auto err = cudaGetDevice(&device);
-    if (err != cudaSuccess) {
-        throw std::runtime_error(std::string("cudaGetDevice failed: ") + cudaGetErrorString(err));
+    auto err = gpuGetDevice(&device);
+    if (err != gpuSuccess) {
+        throw std::runtime_error(std::string("gpuGetDevice failed: ") + gpuGetErrorString(err));
     }
 
-    err = cudaGetDeviceProperties(&prop, device);
-    if (err != cudaSuccess) {
-        throw std::runtime_error(std::string("cudaGetDeviceProperties failed: ") + cudaGetErrorString(err));
+    gpuDeviceProp prop{};
+    err = gpuGetDeviceProperties(&prop, device);
+    if (err != gpuSuccess) {
+        throw std::runtime_error(std::string("gpuGetDeviceProperties failed: ") + gpuGetErrorString(err));
     }
 
+#ifdef DMK_GPU_BACKEND_HIP
+    return {.gpu_vendor = GpuVendor::AMD, .target = prop.gcnArchName, .warp_size = prop.warpSize};
+#else
     return {.gpu_vendor = GpuVendor::NVIDIA,
             .target = "sm_" + std::to_string(prop.major) + std::to_string(prop.minor),
             .warp_size = prop.warpSize};

@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <cuda/runtime.hpp>
 #include <dmk.h>
 #include <dmk/bessel.hpp>
 #include <dmk/cuda/helpers.hpp>
@@ -243,8 +244,10 @@ void check_device_memory(double eps) {
                         std::string(pdmk_last_error_message()));
 
         std::vector<Real> pot_src(d_pot_src.size()), pot_trg(d_pot_trg.size());
-        DMK_CHECK_CUDA(cudaMemcpy(pot_src.data(), d_pot_src.data(), d_pot_src.size_bytes(), cudaMemcpyDeviceToHost));
-        DMK_CHECK_CUDA(cudaMemcpy(pot_trg.data(), d_pot_trg.data(), d_pot_trg.size_bytes(), cudaMemcpyDeviceToHost));
+        DMK_CHECK_GPU(dmk::gpu::gpuMemcpy(pot_src.data(), d_pot_src.data(), d_pot_src.size_bytes(),
+                                          dmk::gpu::gpuMemcpyDeviceToHost));
+        DMK_CHECK_GPU(dmk::gpu::gpuMemcpy(pot_trg.data(), d_pot_trg.data(), d_pot_trg.size_bytes(),
+                                          dmk::gpu::gpuMemcpyDeviceToHost));
 
         std::vector<double> ref_src, ref_trg;
         const std::vector<double> q_d = to_std(*q), no_normals;

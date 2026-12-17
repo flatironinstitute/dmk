@@ -13,7 +13,8 @@
 #include <cub/block/block_scan.cuh>
 #include "metadata.hpp"
 
-#include "dmk/cuda/helpers.hpp" // DMK_CHECK_CUDA, pool_alloc/pool_free
+#include <cuda/runtime.hpp>
+#include "dmk/cuda/helpers.hpp" // DMK_CHECK_GPU, pool_alloc/pool_free
 
 #include <thrust/execution_policy.h>
 #include <thrust/fill.h>
@@ -46,8 +47,8 @@ constexpr int n_child_slots() {
     return 1 << DIM;
 }
 
-/// Hands thrust's temporaries pooled device blocks instead of cudaMalloc/cudaFree per call, because
-/// cudaFree synchronizes the whole device. Paired with par_nosync so a pass never joins on its own.
+/// Hands thrust's temporaries pooled device blocks instead of gpuMalloc/gpuFree per call, because
+/// gpuFree synchronizes the whole device. Paired with par_nosync so a pass never joins on its own.
 struct PoolAlloc {
     using value_type = char;
     char *allocate(std::ptrdiff_t n) { return static_cast<char *>(dmk::gpu::helpers::pool_alloc((std::size_t)n, 0)); }
@@ -997,8 +998,8 @@ void compute_device_metadata(const DeviceMetadataInputs<Real, DIM> &in, DeviceMe
                                             LevelScratch(out.d_level_scratch, nl).pw_tot);
     k_level_scan<DIM><<<1, BLOCK>>>(out.d_level_scratch, nl, scan, n_boxes, in.n_pw_per_box,
                                     out.d_join, out.d_proxy_totals);
-    DMK_CHECK_CUDA(
-        cudaMemcpyAsync(out.h_proxy_totals, out.d_proxy_totals, 2 * sizeof(long), cudaMemcpyDeviceToHost, 0));
+    DMK_CHECK_GPU(
+        gpuMemcpyAsync(out.h_proxy_totals, out.d_proxy_totals, 2 * sizeof(long), gpuMemcpyDeviceToHost, 0));
 
     k_box_fill<DIM><<<grid, BLOCK>>>(
         in.d_child, in.d_ifpwexp, in.d_iftensprodeval, in.d_src_cnt_owned, in.d_trg_cnt_owned, in.d_src_cnt_global,
@@ -1047,9 +1048,9 @@ void finish_device_metadata(DeviceMetadataOutputs<Real> &out, int n_levels) {
         std::fill(out.h_join, out.h_join + join_size(n_levels), 0L);
         return;
     }
-    DMK_CHECK_CUDA(
-        cudaMemcpyAsync(out.h_join, out.d_join, join_size(n_levels) * sizeof(long), cudaMemcpyDeviceToHost, 0));
-    DMK_CHECK_CUDA(cudaStreamSynchronize(0));
+    DMK_CHECK_GPU(
+        gpuMemcpyAsync(out.h_join, out.d_join, join_size(n_levels) * sizeof(long), gpuMemcpyDeviceToHost, 0));
+    DMK_CHECK_GPU(gpuStreamSynchronize(0));
     const long *j = out.h_join;
     out.n_direct_work = (int)j[join_n_direct_work];
     out.min_direct_level = (int)j[join_min_direct_level];
@@ -1109,7 +1110,7 @@ template <typename Real>
 void node_status_global(const Real *d_pairs, const sctl::Long *d_held, long n_boxes, BoxStatusOutputs &out) {
     const std::size_t bytes = (n_boxes + 1) * sizeof(sctl::Long);
     auto *const d_pos = static_cast<sctl::Long *>(dmk::gpu::helpers::pool_alloc(bytes, 0));
-    DMK_CHECK_CUDA(cudaMemcpyAsync(d_pos, d_held, n_boxes * sizeof(sctl::Long), cudaMemcpyDeviceToDevice, 0));
+    DMK_CHECK_GPU(gpuMemcpyAsync(d_pos, d_held, n_boxes * sizeof(sctl::Long), gpuMemcpyDeviceToDevice, 0));
     PoolAlloc alloc;
     thrust::exclusive_scan(policy(alloc), d_pos, d_pos + n_boxes + 1, d_pos);
     k_node_status_global<Real><<<(n_boxes + BLOCK - 1) / BLOCK, BLOCK>>>(d_pairs, d_pos, n_boxes, out.d_is_global_leaf,

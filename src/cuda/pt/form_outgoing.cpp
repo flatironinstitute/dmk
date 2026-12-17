@@ -11,7 +11,7 @@
 #include <dmk/cuda/helpers.hpp>
 #include <dmk/cuda/multiply_kernelft_kernelargs.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <algorithm>
 #include <cstdlib>
@@ -30,7 +30,7 @@ using jit::JitKey;
 // device array of per-level args. Fixed block size (no autotune / no snapshot).
 template <typename Real>
 void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::gpu::MultiplyCd2pArgs<Real>> &args_h,
-                          cudaStream_t stream) {
+                          gpuStream_t stream) {
     if (args_h.empty())
         return;
     int max_boxes = 0;
@@ -62,7 +62,7 @@ void launch_multiply_cd2p(JitCache &cache, std::vector<dmk::gpu::MultiplyCd2pArg
 // field. Needs 6 reals of shared for the windowed zero-mode correction.
 template <typename Real>
 void launch_multiply_stokeslet_3d(JitCache &cache, const dmk::gpu::MultiplyStokeslet3DArgs<Real> &args,
-                                  cudaStream_t stream) {
+                                  gpuStream_t stream) {
     if (args.n_boxes_at_level == 0)
         return;
     constexpr int BLOCK = 128;
@@ -82,7 +82,7 @@ void launch_multiply_stokeslet_3d(JitCache &cache, const dmk::gpu::MultiplyStoke
 // (3 dst tables). Distinct src/dst buffers.
 template <typename Real>
 void launch_multiply_stresslet_3d(JitCache &cache, const dmk::gpu::MultiplyStresslet3DArgs<Real> &args,
-                                  cudaStream_t stream) {
+                                  gpuStream_t stream) {
     if (args.n_boxes_at_level == 0)
         return;
     constexpr int BLOCK = 128;
@@ -100,7 +100,7 @@ void launch_multiply_stresslet_3d(JitCache &cache, const dmk::gpu::MultiplyStres
 
 template <typename Real>
 void launch_multiply_laplace_dipole_3d(JitCache &cache, const dmk::gpu::MultiplyLaplaceDipole3DArgs<Real> &args,
-                                       cudaStream_t stream) {
+                                       gpuStream_t stream) {
     if (args.n_boxes_at_level == 0)
         return;
     constexpr int BLOCK = 128;
@@ -119,7 +119,7 @@ void launch_multiply_laplace_dipole_3d(JitCache &cache, const dmk::gpu::Multiply
 } // namespace
 
 template <typename Real, int DIM>
-void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
+void form_outgoing(State<Real, DIM> &s, gpuStream_t stream) {
     if constexpr (DIM != 3) {
         throw std::runtime_error("pt::form_outgoing: long-range pipeline is 3D-only");
     } else {
@@ -352,9 +352,9 @@ void form_outgoing(State<Real, DIM> &s, cudaStream_t stream) {
     }
 }
 
-template void form_outgoing<float, 2>(State<float, 2> &, cudaStream_t);
-template void form_outgoing<float, 3>(State<float, 3> &, cudaStream_t);
-template void form_outgoing<double, 2>(State<double, 2> &, cudaStream_t);
-template void form_outgoing<double, 3>(State<double, 3> &, cudaStream_t);
+template void form_outgoing<float, 2>(State<float, 2> &, gpuStream_t);
+template void form_outgoing<float, 3>(State<float, 3> &, gpuStream_t);
+template void form_outgoing<double, 2>(State<double, 2> &, gpuStream_t);
+template void form_outgoing<double, 3>(State<double, 3> &, gpuStream_t);
 
 } // namespace dmk::gpu::pt

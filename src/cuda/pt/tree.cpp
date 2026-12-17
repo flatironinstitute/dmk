@@ -1,5 +1,6 @@
 #include <dmk/cuda/pt/tree.hpp>
 
+#include <cuda/runtime.hpp>
 #include <dmk/cuda/helpers.hpp>
 #include <dmk/cuda/pt/passes.hpp>
 #include <dmk/direct.hpp>
@@ -24,8 +25,8 @@ namespace {
 /// ranks sharing a node, so a four-rank node with four GPUs uses all of them.
 int deviceForRank(const sctl::Comm &comm, int log_level) {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1)
-        throw std::runtime_error("dmk::gpu::pt: no CUDA device available");
+    if (gpuGetDeviceCount(&n_dev) != gpuSuccess || n_dev < 1)
+        throw std::runtime_error("dmk::gpu::pt: no GPU available");
 
     int local_rank = 0;
     int local_size = 1;
@@ -46,7 +47,7 @@ int deviceForRank(const sctl::Comm &comm, int log_level) {
     return dev;
 }
 
-/// Bind before any other CUDA call creates a context.
+/// Bind before any other GPU runtime call creates a context.
 void selectDevice(const sctl::Comm &comm, int log_level, int requested) {
     static const bool done = [&comm, log_level, requested] {
         bind_gpu_device(requested >= 0 ? requested : deviceForRank(comm, log_level));
@@ -69,16 +70,16 @@ bool nvtx_sync() {
 }
 
 struct NvtxPass {
-    NvtxPass(const char *name, cudaStream_t stream) : stream_(stream) { nvtxRangePush(name); }
+    NvtxPass(const char *name, gpuStream_t stream) : stream_(stream) { nvtxRangePush(name); }
     ~NvtxPass() {
         if (nvtx_sync() && stream_)
-            cudaStreamSynchronize(stream_);
+            gpuStreamSynchronize(stream_);
         nvtxRangePop();
     }
     NvtxPass(const NvtxPass &) = delete;
     NvtxPass &operator=(const NvtxPass &) = delete;
 
-    cudaStream_t stream_;
+    gpuStream_t stream_;
 };
 
 /// For debugging only: the device tree's topology as the host tree's AoS node arrays, which is what
@@ -121,13 +122,13 @@ void copyTreeToHost(device_tree::PtTree<Real, DIM> &dev_tree, DMKPtTree<Real, DI
 
     if (n_nodes) {
         const auto grab = [&](std::size_t off, const void *src, std::size_t bytes) {
-            DMK_CHECK_CUDA(cudaMemcpyAsync(buf + off, src, bytes, cudaMemcpyDeviceToHost, 0));
+            DMK_CHECK_GPU(gpuMemcpyAsync(buf + off, src, bytes, gpuMemcpyDeviceToHost, 0));
         };
         grab(0, mid.data(), b_mid);
         grab(o_attr, attr.data(), b_attr);
         grab(o_par, lists.parent.data(), b_par);
         grab(o_child, lists.child.data(), b_child);
-        DMK_CHECK_CUDA(cudaStreamSynchronize(0));
+        DMK_CHECK_GPU(gpuStreamSynchronize(0));
 
         const auto *h_mid = reinterpret_cast<const sctl::Morton<DIM> *>(buf);
         const auto *h_attr = reinterpret_cast<const device_tree::NodeAttr *>(buf + o_attr);
@@ -191,16 +192,16 @@ void bind_gpu_device(int device_id) {
         return;
 
     int n_devices = 0;
-    DMK_CHECK_CUDA(cudaGetDeviceCount(&n_devices));
+    DMK_CHECK_GPU(gpuGetDeviceCount(&n_devices));
     if (device_id >= n_devices)
         throw api_error(DMK_ERR_INVALID_ARGUMENT, "gpu_device_id " + std::to_string(device_id) + " is out of range: " +
-                                                      std::to_string(n_devices) + " CUDA device(s) visible");
-    DMK_CHECK_CUDA(cudaSetDevice(device_id));
+                                                      std::to_string(n_devices) + " GPU(s) visible");
+    DMK_CHECK_GPU(gpuSetDevice(device_id));
 
     // Initialized by the first call, so `bound` is the device this process committed to.
     static const int bound = device_id;
     if (bound != device_id)
-        throw api_error(DMK_ERR_INVALID_ARGUMENT, "this process is already using CUDA device " + std::to_string(bound) +
+        throw api_error(DMK_ERR_INVALID_ARGUMENT, "this process is already using GPU " + std::to_string(bound) +
                                                       "; DMK drives one device per process (requested " +
                                                       std::to_string(device_id) + ")");
 }
@@ -334,7 +335,7 @@ template <typename Real, int DIM>
 Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const sctl::Vector<Real> &r_src,
                       const sctl::Vector<Real> &charge, const sctl::Vector<Real> &normal,
                       const sctl::Vector<Real> &r_trg) {
-    const cudaStream_t stream = 0;
+    const gpuStream_t stream = 0;
     NvtxPass treeprof("build_tree", stream);
     selectDevice(comm, params.log_level, params.gpu_device_id);
     share_tuning_cache(comm);
@@ -397,7 +398,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
         std::span<const sctl::Long> cnt;
         dev_tree_->Data("pdmk_src", cnt);
         std::vector<sctl::Long> h(cnt.size());
-        DMK_CHECK_CUDA(cudaMemcpy(h.data(), cnt.data(), h.size() * sizeof(sctl::Long), cudaMemcpyDeviceToHost));
+        DMK_CHECK_GPU(gpuMemcpy(h.data(), cnt.data(), h.size() * sizeof(sctl::Long), gpuMemcpyDeviceToHost));
         const long n_leaves = sctl::pow<DIM>(1L << uniform_level_);
         const long empty = n_leaves - std::count_if(h.begin(), h.end(), [](sctl::Long c) { return c != 0; });
         if (empty)
@@ -433,7 +434,7 @@ void Tree<Real, DIM>::place(const Real *src, const sctl::Vector<Real> &r_trg) {
 template <typename Real, int DIM>
 void Tree<Real, DIM>::add_particles(const Real *src, const sctl::Vector<Real> &r_trg) {
     using MemSpace = device_tree::MemSpace;
-    const cudaStream_t stream = 0;
+    const gpuStream_t stream = 0;
     const auto &comm = GetComm();
     const auto &params = tree_->params;
     const sctl::Long n_trg = n_trg_local_;
@@ -482,7 +483,7 @@ void Tree<Real, DIM>::fill_box_status_inputs(BoxStatusInputs<DIM> &bi, sctl::Lon
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::refresh_particles() {
-    const cudaStream_t stream = 0;
+    const gpuStream_t stream = 0;
     {
         NvtxPass gprof("box_status", stream);
         sctl::Long node_begin = 0;
@@ -511,7 +512,7 @@ void Tree<Real, DIM>::refresh_particles() {
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::build_metadata() {
-    const cudaStream_t stream = 0;
+    const gpuStream_t stream = 0;
     const auto &comm = GetComm();
     const auto &params = tree_->params;
     const sctl::Long n_trg = n_trg_local_;
@@ -640,9 +641,9 @@ void Tree<Real, DIM>::build_metadata() {
 
 template <typename Real, int DIM>
 Tree<Real, DIM>::~Tree() {
-    const cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        const std::string msg = std::string("CUDA error at tree destroy: ") + cudaGetErrorString(err);
+    const gpuError_t err = gpuGetLastError();
+    if (err != gpuSuccess) {
+        const std::string msg = std::string("GPU error at tree destroy: ") + gpuGetErrorString(err);
         dmk::set_last_error(msg);
         dmk::get_logger()->error("{}", msg);
     }
@@ -664,7 +665,7 @@ void Tree<Real, DIM>::eval() {
         pt::upward(*state_, ws);
     }
     if (GetComm().Size() > 1) { // sum each box's partial expansions over the ranks holding it
-        DMK_CHECK_CUDA(cudaStreamSynchronize(ws));
+        DMK_CHECK_GPU(gpuStreamSynchronize(ws));
         dev_tree_->ReduceBroadcast("proxy_coeffs");
         std::span<const sctl::Long> cnt;
         state_->scratch.d_proxy_coeffs_upward = dev_tree_->Data("proxy_coeffs", cnt);
@@ -674,8 +675,8 @@ void Tree<Real, DIM>::eval() {
         off.resize(cnt.size());
         proxy_offsets(cnt.data(), cnt.size(), off.data());
         const auto exchanged = helpers::DeviceEvent::disable_timing();
-        DMK_CHECK_CUDA(cudaEventRecord(exchanged, 0));
-        DMK_CHECK_CUDA(cudaStreamWaitEvent(ws, exchanged, 0));
+        DMK_CHECK_GPU(gpuEventRecord(exchanged, 0));
+        DMK_CHECK_GPU(gpuStreamWaitEvent(ws, exchanged, 0));
     }
     {
         NvtxPass r("pt_form_outgoing", ws);
@@ -713,7 +714,7 @@ void Tree<Real, DIM>::desort_potentials(Real *pot_src, Real *pot_trg) {
                                   sctl::Long n_out) {
         const auto view = dev_tree_->Data(name);
         SCTL_ASSERT_MSG(view.size() == n_sorted, "pt::Tree::desort_potentials: the tree holds a different count");
-        DMK_CHECK_CUDA(cudaMemcpy(view.data(), d_sorted, n_sorted * sizeof(Real), cudaMemcpyDeviceToDevice));
+        DMK_CHECK_GPU(gpuMemcpy(view.data(), d_sorted, n_sorted * sizeof(Real), gpuMemcpyDeviceToDevice));
         dev_tree_->GetParticleData(name, out, n_out, space_);
     };
     if (o.pot_src_size)
@@ -721,29 +722,29 @@ void Tree<Real, DIM>::desort_potentials(Real *pot_src, Real *pot_trg) {
     if (o.pot_trg_size)
         give_back("pdmk_pot_trg", o.d_pot_trg_final.data(), o.pot_trg_size, pot_trg, n_trg_local_ * o.pot_trg_dof);
     if (space_ == MemSpace::Device) // the scatter into the caller's arrays is still in flight on the legacy stream
-        DMK_CHECK_CUDA(cudaStreamSynchronize(0));
+        DMK_CHECK_GPU(gpuStreamSynchronize(0));
 }
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::stage_charges(const Real *charge, const Real *normal) {
-    const cudaStream_t s = helpers::upload_stream();
+    const gpuStream_t s = helpers::upload_stream();
     if (charge_consumed_.get()) // the previous scatter is still reading the buffers being refilled
-        DMK_CHECK_CUDA(cudaStreamWaitEvent(s, charge_consumed_, 0));
+        DMK_CHECK_GPU(gpuStreamWaitEvent(s, charge_consumed_, 0));
     d_charge_in_.upload_async(charge, n_src_local_ * charge_dof_, s);
     if (stresslet_)
         d_normal_in_.upload_async(normal, n_src_local_ * DIM, s);
     if (!charge_ready_.get())
         charge_ready_ = helpers::DeviceEvent::disable_timing();
-    DMK_CHECK_CUDA(cudaEventRecord(charge_ready_, s));
+    DMK_CHECK_GPU(gpuEventRecord(charge_ready_, s));
     // From device memory the copy may still be reading the caller's arrays, which are theirs again on return.
     if (space_ == device_tree::MemSpace::Device)
-        DMK_CHECK_CUDA(cudaEventSynchronize(charge_ready_));
+        DMK_CHECK_GPU(gpuEventSynchronize(charge_ready_));
 }
 
 template <typename Real, int DIM>
 void Tree<Real, DIM>::scatter_charges() {
     using MemSpace = device_tree::MemSpace;
-    DMK_CHECK_CUDA(cudaStreamWaitEvent(0, charge_ready_, 0));
+    DMK_CHECK_GPU(gpuStreamWaitEvent(0, charge_ready_, 0));
     // the near field reads a box's sources on every rank holding the box, hence the broadcast
     dev_tree_->AddParticleData("pdmk_charge", "pdmk_src", d_charge_in_.data(), d_charge_in_.size(), charge_dof_,
                                MemSpace::Device);
@@ -755,7 +756,7 @@ void Tree<Real, DIM>::scatter_charges() {
     }
     if (!charge_consumed_.get())
         charge_consumed_ = helpers::DeviceEvent::disable_timing();
-    DMK_CHECK_CUDA(cudaEventRecord(charge_consumed_, 0));
+    DMK_CHECK_GPU(gpuEventRecord(charge_consumed_, 0));
 }
 
 template <typename Real, int DIM>
@@ -763,9 +764,9 @@ void Tree<Real, DIM>::bind_charges() {
     // Sync streams to avoid race from stream 0: the particles and charges were placed on it, and the
     // non-blocking eval streams do not wait on it.
     const auto placed = helpers::DeviceEvent::disable_timing();
-    DMK_CHECK_CUDA(cudaEventRecord(placed, 0));
-    DMK_CHECK_CUDA(cudaStreamWaitEvent(state_->direct_stream, placed, 0));
-    DMK_CHECK_CUDA(cudaStreamWaitEvent(state_->downward_stream, placed, 0));
+    DMK_CHECK_GPU(gpuEventRecord(placed, 0));
+    DMK_CHECK_GPU(gpuStreamWaitEvent(state_->direct_stream, placed, 0));
+    DMK_CHECK_GPU(gpuStreamWaitEvent(state_->downward_stream, placed, 0));
     // Re-queried rather than carried from the scatter: any node data registered in between may
     // have moved the particle arena.
     const auto charge_span = dev_tree_->Data("pdmk_charge");

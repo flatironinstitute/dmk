@@ -13,7 +13,7 @@
 #include <dmk/direct.hpp>
 #include <dmk/tree.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 #include <sctl.hpp>
 
 #include <algorithm>
@@ -52,7 +52,7 @@ using jit::JitKey;
 // block, one launch each.
 template <typename Real>
 void launch_stresslet_charge(const Real *densities, const Real *normals, Real *out, long n_particles, int dim,
-                             cudaStream_t stream) {
+                             gpuStream_t stream) {
     if (n_particles == 0)
         return;
     constexpr int BLOCK = 256;
@@ -70,7 +70,7 @@ void launch_stresslet_charge(const Real *densities, const Real *normals, Real *o
 
 template <typename Real>
 void launch_accumulate(Real *out, const Real *pot_eval, const Real *pot_extra, int dof, long n_particles,
-                       cudaStream_t stream) {
+                       gpuStream_t stream) {
     if (n_particles == 0)
         return;
     constexpr int BLOCK = 256;
@@ -638,7 +638,7 @@ void State<Real, DIM>::set_charges(Real *d_charge_sorted, long n_charge, Real *d
         particles.d_charge_outer.resize(n_owned * DIM * DIM);
         launch_stresslet_charge(d_charge_owned, d_normal_sorted + particles.normal_offset_owned,
                                 particles.d_charge_outer.data(), n_owned, DIM, direct_stream);
-        DMK_CHECK_CUDA(cudaStreamSynchronize(direct_stream));
+        DMK_CHECK_GPU(gpuStreamSynchronize(direct_stream));
     } else {
         particles.d_charge_owned = {d_charge_owned, (std::size_t)(fourier.n_tables_up * n_owned)};
     }
@@ -650,8 +650,8 @@ void State<Real, DIM>::finalize() {
     // before the accumulate; direct_stream is already serial with the direct
     // pass's own writes to d_pot_direct_*.
     auto eval_done = helpers::DeviceEvent::disable_timing();
-    DMK_CHECK_CUDA(cudaEventRecord(eval_done, downward_stream));
-    DMK_CHECK_CUDA(cudaStreamWaitEvent(direct_stream, eval_done, 0));
+    DMK_CHECK_GPU(gpuEventRecord(eval_done, downward_stream));
+    DMK_CHECK_GPU(gpuStreamWaitEvent(direct_stream, eval_done, 0));
 
     if (outputs.pot_src_size) {
         const long n = static_cast<long>(outputs.pot_src_size / outputs.pot_src_dof);
@@ -663,7 +663,7 @@ void State<Real, DIM>::finalize() {
         launch_accumulate<Real>(outputs.d_pot_trg_final.data(), outputs.d_pot_eval_trg.data(),
                                 outputs.d_pot_direct_trg.data(), outputs.pot_trg_dof, n, direct_stream);
     }
-    DMK_CHECK_CUDA(cudaStreamSynchronize(direct_stream));
+    DMK_CHECK_GPU(gpuStreamSynchronize(direct_stream));
 }
 
 template <typename Real, int DIM>

@@ -5,7 +5,7 @@
 #include "../jit/autotune.hpp"
 #include "../jit/jit_kernel.hpp"
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <functional>
 #include <optional>
@@ -47,7 +47,7 @@ std::size_t static_smem(const jit::JitKernel &kernel);
 void set_max_dynamic_smem(const jit::JitKernel &kernel, std::size_t shared_bytes);
 
 /// Properties of the device this rank selected, queried once and cached.
-const cudaDeviceProp &device_prop();
+const gpuDeviceProp &device_prop();
 
 /// Max opt-in dynamic shared memory per block for the current device.
 std::size_t device_max_shared_bytes();
@@ -74,7 +74,7 @@ template <typename Real, typename LaunchOne>
 void autotuned_launch(const std::string &tune_key, const std::string &kernel_label,
                       const std::vector<TuningParameter> &space, const TuningParams &defaults,
                       const std::function<bool(const TuningParams &)> &constraint, LaunchOne &&launch_one,
-                      Real *snapshot_base, std::size_t snapshot_count, cudaStream_t stream,
+                      Real *snapshot_base, std::size_t snapshot_count, gpuStream_t stream,
                       const std::function<TuningParams(TuningParams)> &canonicalize) {
     jit::AutotuneDeviceRangeSnapshots<Real> snap;
     bool have_snap = false;
@@ -86,11 +86,11 @@ void autotuned_launch(const std::string &tune_key, const std::string &kernel_lab
         }
         if (have_snap)
             jit::restore_device_range_snapshots(snap, stream);
-        return jit::benchmark_cuda_ms(stream, jit::CudaBenchmarkOptions{},
-                                      [&](cudaStream_t s) { launch_one(p, s, false); });
+        return jit::benchmark_gpu_ms(stream, jit::GpuBenchmarkOptions{},
+                                     [&](gpuStream_t s) { launch_one(p, s, false); });
     };
     const std::function<void(const TuningParams &)> precompile = [&](const TuningParams &p) {
-        launch_one(p, cudaStream_t{}, true);
+        launch_one(p, gpuStream_t{}, true);
     };
     const TuningParams config =
         autotune_config(tune_key, kernel_label, space, defaults, constraint, benchmark, precompile, canonicalize);

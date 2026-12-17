@@ -1,15 +1,14 @@
 #pragma once
-// Interface to the thrust-based cell-list sort (esp/sort.cu). Kept free of DMK types: nvcc cannot
-// parse SCTL, which every dmk header pulls in.
+// Interface to the Thrust-based cell-list sort. Keep this header independent of SCTL.
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 namespace dmk::gpu::esp {
 
-void sort_cell_keys(int *keys, int *orig, int n, int ncells, int buckets, int *cell_start, cudaStream_t stream);
+void sort_cell_keys(int *keys, int *orig, int n, int ncells, int buckets, int *cell_start, gpuStream_t stream);
 void sort_cell_keys(unsigned long long *keys, int *orig, int n, int ncells, unsigned long long buckets, int *cell_start,
-                    cudaStream_t stream);
+                    gpuStream_t stream);
 
-int max_cell_population(const int *cell_start, int ncells, cudaStream_t stream);
+int max_cell_population(const int *cell_start, int ncells, gpuStream_t stream);
 
 } // namespace dmk::gpu::esp

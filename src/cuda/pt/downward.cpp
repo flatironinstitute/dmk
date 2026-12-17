@@ -13,7 +13,7 @@
 #include <dmk/cuda/shift_pw_kernelargs.hpp>
 #include <dmk/cuda/tensorprod_kernelargs.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <sstream>
 #include <stdexcept>
@@ -31,7 +31,7 @@ using jit::JitKey;
 // Assigns into each box's pw_in_pool slab, so it is idempotent (no snapshot).
 template <typename Real>
 void launch_shift_pw(std::vector<dmk::gpu::ShiftPwArgs<Real>> &args_h, int n_pw_live, int pw_slab, int n_charge_dim,
-                     cudaStream_t stream) {
+                     gpuStream_t stream) {
     int n_groups = 0;
     for (const auto &a : args_h)
         n_groups += a.n_groups_at_level;
@@ -45,7 +45,7 @@ void launch_shift_pw(std::vector<dmk::gpu::ShiftPwArgs<Real>> &args_h, int n_pw_
     d_args.upload_async_grow(args_h.data(), args_h.size(), stream);
     const int n_args = static_cast<int>(args_h.size());
 
-    auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+    auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
         JitKey key;
         key.name = "PtShiftPwKernel";
         key.real = jit_real_name<Real>();
@@ -75,7 +75,7 @@ void launch_shift_pw(std::vector<dmk::gpu::ShiftPwArgs<Real>> &args_h, int n_pw_
         return;
     }
 
-    const cudaDeviceProp &prop = device_prop();
+    const gpuDeviceProp &prop = device_prop();
     const std::vector<TuningParameter> space{{"BLOCK_SIZE", {64, 128, 256, 512, 768}}};
     const TuningParams defaults{{"BLOCK_SIZE", 128}};
     const auto constraint = [&](const TuningParams &p) {
@@ -90,7 +90,7 @@ void launch_shift_pw(std::vector<dmk::gpu::ShiftPwArgs<Real>> &args_h, int n_pw_
 } // namespace
 
 template <typename Real, int DIM>
-void downward(State<Real, DIM> &s, cudaStream_t stream) {
+void downward(State<Real, DIM> &s, gpuStream_t stream) {
     if constexpr (DIM != 3) {
         throw std::runtime_error("pt::downward: long-range pipeline is 3D-only");
     } else {
@@ -193,9 +193,9 @@ void downward(State<Real, DIM> &s, cudaStream_t stream) {
     }
 }
 
-template void downward<float, 2>(State<float, 2> &, cudaStream_t);
-template void downward<float, 3>(State<float, 3> &, cudaStream_t);
-template void downward<double, 2>(State<double, 2> &, cudaStream_t);
-template void downward<double, 3>(State<double, 3> &, cudaStream_t);
+template void downward<float, 2>(State<float, 2> &, gpuStream_t);
+template void downward<float, 3>(State<float, 3> &, gpuStream_t);
+template void downward<double, 2>(State<double, 2> &, gpuStream_t);
+template void downward<double, 3>(State<double, 3> &, gpuStream_t);
 
 } // namespace dmk::gpu::pt

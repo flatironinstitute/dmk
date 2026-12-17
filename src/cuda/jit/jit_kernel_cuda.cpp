@@ -54,7 +54,7 @@ void JitKernel::unload() noexcept {
     }
 }
 
-void JitKernel::launch_impl(dim3 grid, dim3 block, size_t shared_bytes, Stream stream, void **kernel_args) const {
+void JitKernel::launch_impl(dim3 grid, dim3 block, size_t shared_bytes, gpuStream_t stream, void **kernel_args) const {
         CUresult res = cuLaunchKernel(function_, grid.x, grid.y, grid.z, block.x, block.y, block.z,
                                       static_cast<unsigned int>(shared_bytes), reinterpret_cast<CUstream>(stream),
                                       kernel_args, nullptr);

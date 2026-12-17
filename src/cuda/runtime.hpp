@@ -7,6 +7,9 @@
 #define DMK_GPU_RT(name) hip##name
 #else
 #include <cuda_runtime.h>
+#if __has_include(<cuda_profiler_api.h>)
+#include <cuda_profiler_api.h>
+#endif
 #define DMK_GPU_RT(name) cuda##name
 #endif
 
@@ -31,6 +34,7 @@ inline constexpr auto gpuMemcpyDefault        = DMK_GPU_RT(MemcpyDefault);
 
 inline constexpr auto gpuStreamNonBlocking    = DMK_GPU_RT(StreamNonBlocking);
 inline constexpr auto gpuEventDisableTiming   = DMK_GPU_RT(EventDisableTiming);
+inline constexpr auto gpuHostRegisterDefault  = DMK_GPU_RT(HostRegisterDefault);
 
 // Backend-specific spellings
 
@@ -46,7 +50,7 @@ inline gpuError_t gpuFreeHost(void *p) {
     return hipHostFree(p);
 }
 
-#else 
+#else
 
 using gpuDeviceProp = cudaDeviceProp;
 
@@ -90,6 +94,14 @@ inline gpuError_t gpuGetDeviceProperties(gpuDeviceProp *prop, int id) {
 
 inline gpuError_t gpuDeviceSynchronize() {
     return DMK_GPU_RT(DeviceSynchronize)();
+}
+
+inline gpuError_t gpuHostRegister(void *p, std::size_t bytes, unsigned flags) {
+    return DMK_GPU_RT(HostRegister)(p, bytes, flags);
+}
+
+inline gpuError_t gpuHostUnregister(void *p) {
+    return DMK_GPU_RT(HostUnregister)(p);
 }
 
 // Device memory
@@ -176,8 +188,20 @@ inline gpuError_t gpuEventElapsedTime(float *ms, gpuEvent_t start, gpuEvent_t st
     return DMK_GPU_RT(EventElapsedTime)(ms, start, stop);
 }
 
+// Only the benchmark uses the profiler API. Some CUDA installations omit its header.
+#if defined(DMK_GPU_BACKEND_HIP) || __has_include(<cuda_profiler_api.h>)
+inline gpuError_t gpuProfilerStart() {
+    return DMK_GPU_RT(ProfilerStart)();
+}
+
+inline gpuError_t gpuProfilerStop() {
+    return DMK_GPU_RT(ProfilerStop)();
+}
+#else
+inline gpuError_t gpuProfilerStart() { return cudaErrorNotSupported; }
+inline gpuError_t gpuProfilerStop() { return cudaErrorNotSupported; }
+#endif
+
 } // namespace dmk::gpu
 
 #undef DMK_GPU_RT
-
-

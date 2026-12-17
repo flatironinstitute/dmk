@@ -5,7 +5,6 @@
 #include <dmk/logger.h>
 
 #include <cuda.h>
-#include <cuda_runtime.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <unistd.h>
@@ -326,10 +325,10 @@ std::filesystem::path default_tuning_cache_path() {
 
 std::string current_cuda_device_key() {
     int device = 0;
-    check_cuda(cudaGetDevice(&device), "cudaGetDevice");
+    check_gpu(gpuGetDevice(&device), "gpuGetDevice");
 
-    cudaDeviceProp prop{};
-    check_cuda(cudaGetDeviceProperties(&prop, device), "cudaGetDeviceProperties");
+    gpuDeviceProp prop{};
+    check_gpu(gpuGetDeviceProperties(&prop, device), "gpuGetDeviceProperties");
 
     std::ostringstream os;
     os << "sm=" << prop.major << prop.minor << "|sms=" << prop.multiProcessorCount;
@@ -381,9 +380,9 @@ std::string tuning_params_to_string(const TuningParams &params) {
     return os.str();
 }
 
-void check_cuda(cudaError_t err, const char *where) {
-    if (err != cudaSuccess) {
-        throw std::runtime_error(std::string(where) + ": " + cudaGetErrorString(err));
+void check_gpu(gpuError_t err, const char *where) {
+    if (err != gpuSuccess) {
+        throw std::runtime_error(std::string(where) + ": " + gpuGetErrorString(err));
     }
 }
 

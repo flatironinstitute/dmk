@@ -15,7 +15,7 @@
 
 namespace dmk::gpu::pt {
 
-/// Pin this process to one CUDA device. A negative id defers the choice to the tree, which
+/// Pin this process to one GPU. A negative id defers the choice to the tree, which
 /// resolves it against its communicator; any other value is taken as given and must be in range.
 /// The choice is made once and cannot be changed: the JIT module caches, autotune records and
 /// cached device properties are function-local statics bound to the device that was current when

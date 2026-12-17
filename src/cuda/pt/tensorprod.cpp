@@ -5,7 +5,7 @@
 #include "../jit/jit_source_utils.hpp"
 #include "launchers.hpp"
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 #include <dmk/cuda/helpers.hpp>
 
 #include <algorithm>
@@ -35,14 +35,14 @@ std::size_t tp_up_shared_bytes(int n, int k_tile, std::size_t sizeof_real) {
 } // namespace
 
 template <typename Real>
-void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
+void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, gpuStream_t stream,
                        bool tune_here, long tune_blocks) {
     if (args.n_pairs == 0)
         return;
     const int grid = args.n_pairs;
     static JitCache cache;
 
-    auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+    auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
         JitKey key;
         key.name = "PtTensorprodKernel";
         key.real = jit_real_name<Real>();
@@ -74,7 +74,7 @@ void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_c
         return;
     }
 
-    const cudaDeviceProp &prop = device_prop();
+    const gpuDeviceProp &prop = device_prop();
     const std::size_t max_shared = device_max_shared_bytes();
     const int n_order = args.n_order;
 
@@ -105,7 +105,7 @@ void launch_tensorprod(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_c
 }
 
 template <typename Real>
-void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, cudaStream_t stream,
+void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t proxy_count, gpuStream_t stream,
                           bool tune_here, long tune_blocks) {
     if (args.n_par == 0)
         return;
@@ -117,7 +117,7 @@ void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t prox
     const std::size_t max_shared = device_max_shared_bytes();
     const bool smem_global = tp_up_shared_bytes(n_order, 1, sizeof(Real)) > max_shared;
 
-    auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+    auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
         JitKey key;
         key.name = "PtTensorprodUpKernel";
         key.real = jit_real_name<Real>();
@@ -169,7 +169,7 @@ void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t prox
         return;
     }
 
-    const cudaDeviceProp &prop = device_prop();
+    const gpuDeviceProp &prop = device_prop();
     const auto constraint = [&, n_order](const TuningParams &p) {
         const int bs = p.at("BLOCK_SIZE"), kt = p.at("K_TILE");
         if (bs <= 0 || bs > prop.maxThreadsPerBlock || bs % 32 != 0 || kt <= 0)
@@ -187,9 +187,9 @@ void launch_tensorprod_up(dmk::gpu::TensorprodArgs<Real> &args, std::size_t prox
                            proxy_count, stream, canonicalize);
 }
 
-template void launch_tensorprod<float>(dmk::gpu::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
-template void launch_tensorprod<double>(dmk::gpu::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
-template void launch_tensorprod_up<float>(dmk::gpu::TensorprodArgs<float> &, std::size_t, cudaStream_t, bool, long);
-template void launch_tensorprod_up<double>(dmk::gpu::TensorprodArgs<double> &, std::size_t, cudaStream_t, bool, long);
+template void launch_tensorprod<float>(dmk::gpu::TensorprodArgs<float> &, std::size_t, gpuStream_t, bool, long);
+template void launch_tensorprod<double>(dmk::gpu::TensorprodArgs<double> &, std::size_t, gpuStream_t, bool, long);
+template void launch_tensorprod_up<float>(dmk::gpu::TensorprodArgs<float> &, std::size_t, gpuStream_t, bool, long);
+template void launch_tensorprod_up<double>(dmk::gpu::TensorprodArgs<double> &, std::size_t, gpuStream_t, bool, long);
 
 } // namespace dmk::gpu::pt

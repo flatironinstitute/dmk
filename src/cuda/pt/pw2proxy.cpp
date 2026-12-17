@@ -5,6 +5,7 @@
 #include "../jit/jit_source_utils.hpp"
 #include "launchers.hpp"
 
+#include <cuda/runtime.hpp>
 #include <dmk/cuda/helpers.hpp>
 
 #include <algorithm>
@@ -42,7 +43,7 @@ std::size_t pw2proxy_shared_bytes(int max_n_pw, int max_n_pw2, int max_n_order, 
 
 template <typename Real>
 void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *proxy_flat, std::size_t proxy_count,
-                     cudaStream_t stream, std::string_view variant) {
+                     gpuStream_t stream, std::string_view variant) {
     if (args_h.empty())
         return;
     int max_boxes = 0, max_n_order = 0, max_n_pw = 0, max_n_pw2 = 0;
@@ -88,7 +89,7 @@ void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *p
         return rounds * k2r * a0.n_order * int(sizeof(Real) / sizeof(float)) <= 96;
     };
 
-    auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+    auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
         const std::size_t shared = shared_bytes(p);
 
         JitKey key;
@@ -147,7 +148,7 @@ void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *p
         return;
     }
 
-    const cudaDeviceProp &prop = device_prop();
+    const gpuDeviceProp &prop = device_prop();
 
     const std::vector<TuningParameter> space{
         {"K2R", {1, 2, 3}}, {"BLOCK_SIZE", {128, 192, 256, 384}}, {"MIN_BLOCKS", {1, 2, 4}}};
@@ -172,9 +173,9 @@ void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *p
                            proxy_count, stream, canonicalize);
 }
 
-template void launch_pw2proxy<float>(std::vector<dmk::gpu::PwToProxyArgs<float>> &, float *, std::size_t, cudaStream_t,
+template void launch_pw2proxy<float>(std::vector<dmk::gpu::PwToProxyArgs<float>> &, float *, std::size_t, gpuStream_t,
                                      std::string_view);
 template void launch_pw2proxy<double>(std::vector<dmk::gpu::PwToProxyArgs<double>> &, double *, std::size_t,
-                                      cudaStream_t, std::string_view);
+                                      gpuStream_t, std::string_view);
 
 } // namespace dmk::gpu::pt

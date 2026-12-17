@@ -5,6 +5,7 @@
 #include "../jit/jit_source_utils.hpp"
 #include "launchers.hpp"
 
+#include <cuda/runtime.hpp>
 #include <dmk/cuda/helpers.hpp>
 
 #include <algorithm>
@@ -38,7 +39,7 @@ std::size_t proxy2pw_min_shared_bytes(int n_order, int n_pw, int ff2_copies, std
 }
 
 template <typename Real>
-void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, cudaStream_t stream,
+void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, gpuStream_t stream,
                      std::string_view variant) {
     if (args_h.empty())
         return;
@@ -71,7 +72,7 @@ void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, cudaStre
     // static destructor, by which point the CUDA context may already be gone.
     static auto &d_scratch = *new helpers::DeviceBuffer<unsigned char>();
 
-    auto launch_one = [&](const TuningParams &p, cudaStream_t st, bool compile_only) {
+    auto launch_one = [&](const TuningParams &p, gpuStream_t st, bool compile_only) {
         const std::size_t shared = p2pw_shared_bytes(max_n_order, max_n_pw, p.at("Z_TILE"), ff2_copies, sizeof(Real));
 
         JitKey key;
@@ -134,7 +135,7 @@ void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, cudaStre
         return;
     }
 
-    const cudaDeviceProp &prop = device_prop();
+    const gpuDeviceProp &prop = device_prop();
 
     const std::vector<TuningParameter> space{{"BLOCK_SIZE", {64, 128, 256}},
                                              {"Z_TILE", {Z_TILE_MIN, 2, 4}},
@@ -167,7 +168,7 @@ void launch_proxy2pw(std::vector<dmk::gpu::Proxy2PwArgs<Real>> &args_h, cudaStre
                            /*snapshot_base=*/static_cast<Real *>(nullptr), 0, stream, canonicalize);
 }
 
-template void launch_proxy2pw<float>(std::vector<dmk::gpu::Proxy2PwArgs<float>> &, cudaStream_t, std::string_view);
-template void launch_proxy2pw<double>(std::vector<dmk::gpu::Proxy2PwArgs<double>> &, cudaStream_t, std::string_view);
+template void launch_proxy2pw<float>(std::vector<dmk::gpu::Proxy2PwArgs<float>> &, gpuStream_t, std::string_view);
+template void launch_proxy2pw<double>(std::vector<dmk::gpu::Proxy2PwArgs<double>> &, gpuStream_t, std::string_view);
 
 } // namespace dmk::gpu::pt

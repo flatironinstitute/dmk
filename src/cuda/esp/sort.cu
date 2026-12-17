@@ -1,6 +1,5 @@
-// The only nvcc-compiled TU in the ESP GPU path: thrust's device algorithms need nvcc, but nvcc
-// cannot parse SCTL (it crashes in cudafe++), which every dmk header pulls in. Hence no DMK headers
-// here. Every __global__ in the ESP path is NVRTC-compiled; this is host-side orchestration only.
+// Thrust's device algorithms need nvcc. Keep SCTL out of this translation unit.
+#include "sort.hpp"
 
 #include <thrust/binary_search.h>
 #include <thrust/device_ptr.h>
@@ -31,7 +30,7 @@ struct CellPopulation {
 // part of the key never perturbs that, being always < buckets.
 template <typename Key>
 void sort_and_bucket(Key *keys, int *orig, int n, int ncells, Key buckets, int *cell_start,
-                     cudaStream_t stream) {
+                     gpuStream_t stream) {
     const auto policy = thrust::cuda::par.on(stream);
     thrust::device_ptr<Key> keys_ptr(keys);
     thrust::device_ptr<int> orig_ptr(orig);
@@ -46,16 +45,16 @@ void sort_and_bucket(Key *keys, int *orig, int n, int ncells, Key buckets, int *
 
 } // namespace
 
-void sort_cell_keys(int *keys, int *orig, int n, int ncells, int buckets, int *cell_start, cudaStream_t stream) {
+void sort_cell_keys(int *keys, int *orig, int n, int ncells, int buckets, int *cell_start, gpuStream_t stream) {
     sort_and_bucket<int>(keys, orig, n, ncells, buckets, cell_start, stream);
 }
 
 void sort_cell_keys(unsigned long long *keys, int *orig, int n, int ncells, unsigned long long buckets,
-                    int *cell_start, cudaStream_t stream) {
+                    int *cell_start, gpuStream_t stream) {
     sort_and_bucket<unsigned long long>(keys, orig, n, ncells, buckets, cell_start, stream);
 }
 
-int max_cell_population(const int *cell_start, int ncells, cudaStream_t stream) {
+int max_cell_population(const int *cell_start, int ncells, gpuStream_t stream) {
     auto begin = thrust::counting_iterator<int>(0);
     return thrust::transform_reduce(thrust::cuda::par.on(stream), begin, begin + ncells,
                                     CellPopulation{cell_start}, 0, thrust::maximum<int>());

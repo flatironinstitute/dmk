@@ -57,7 +57,7 @@ int esp_projector_for(dmk_ikernel kernel) {
 }
 
 template <typename Real>
-void launch_stage(int stage, int n_elems, EspSupportArgs<Real, ComplexT<Real>> &a, cudaStream_t stream, int projector) {
+void launch_stage(int stage, int n_elems, EspSupportArgs<Real, ComplexT<Real>> &a, gpuStream_t stream, int projector) {
     if (n_elems <= 0)
         return;
     const int blocks = (n_elems + kSupportBlockSize - 1) / kSupportBlockSize;
@@ -145,8 +145,8 @@ void scatter_gpu(GpuState &gpu, int n, int out_dim, const int *d_orig, const Rea
 // Opt-in via DMK_ESP_PRUNE_STATS: costs a stream sync per call plus in-loop atomics.
 void report_prune_stats(GpuState &gpu, const unsigned long long *d_prune_stats) {
     unsigned long long h[4] = {0, 0, 0, 0};
-    cudaMemcpyAsync(h, d_prune_stats, sizeof(h), cudaMemcpyDeviceToHost, gpu.stream);
-    cudaStreamSynchronize(gpu.stream);
+    gpuMemcpyAsync(h, d_prune_stats, sizeof(h), gpuMemcpyDeviceToHost, gpu.stream);
+    gpuStreamSynchronize(gpu.stream);
     if (gpu.strategy == GpuSrStrategy::PruneTile && h[0])
         std::fprintf(stderr, "# esp prune diag: tiles tested=%llu evaluated=%llu (%.1f%% skipped)\n", h[0], h[1],
                      100.0 * double(h[0] - h[1]) / double(h[0]));
@@ -156,7 +156,7 @@ void report_prune_stats(GpuState &gpu, const unsigned long long *d_prune_stats) 
 }
 
 #define DMK_ESP_SUPPORT_INST(Real)                                                                                     \
-    template void launch_stage<Real>(int, int, EspSupportArgs<Real, ComplexT<Real>> &, cudaStream_t, int);             \
+    template void launch_stage<Real>(int, int, EspSupportArgs<Real, ComplexT<Real>> &, gpuStream_t, int);             \
     template void build_cell_list_gpu<Real>(GpuState &, int, int, int, const Real *, const Real *, int **, int **,     \
                                             Real **, Real **, Real **, Real **);                                       \
     template void scatter_gpu<Real>(GpuState &, int, int, const int *, const Real *, Real *, Real *, Real *, Real *)

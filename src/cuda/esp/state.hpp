@@ -7,7 +7,7 @@
 #include <dmk/esp.hpp>
 
 #include <cuComplex.h>
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 #include <cufft.h>
 #include <cufinufft.h>
 
@@ -73,7 +73,7 @@ struct GpuState {
     std::vector<float> h_flt_buf;
 
     // Uploaded once at plan creation. void* because the concrete type depends on use_float.
-    cudaStream_t stream = nullptr;
+    gpu::gpuStream_t stream = nullptr;
     void *d_scaling_coeffs = nullptr; // nf³ Real
     int nc = 0;                       // cells per dimension, = floor(1/r_c)
     int *d_nbc_tab = nullptr;         // nc*3 ints — neighbor cell index per (cell,delta)
@@ -140,7 +140,7 @@ struct GpuState {
 
 // The old block is reused only in `stream`'s order, so not before the work already queued there has
 // finished with it.
-inline void ensure_capacity(void *&ptr, size_t &cap, size_t needed_bytes, cudaStream_t stream) {
+inline void ensure_capacity(void *&ptr, size_t &cap, size_t needed_bytes, gpu::gpuStream_t stream) {
     if (cap >= needed_bytes)
         return;
     gpu::helpers::pool_free(ptr);

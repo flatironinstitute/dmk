@@ -1,35 +1,25 @@
 #pragma once
 
-#ifdef DMK_GPU_BACKEND_HIP
+#include "jit_types.hpp"
 
-#include <hip/hip_runtime.h>
-
-namespace dmk::gpu::jit {
-    using Module = hipModule_t;
-    using Function = hipFunction_t;
-    using Stream = hipStream_t;
-}
-
-#else
-
+#include <cuda/runtime.hpp>
+#ifndef DMK_GPU_BACKEND_HIP
 #include <cuda.h>
-#include <cuda_runtime.h>
-
-namespace dmk::gpu::jit {
-    using Module = CUmodule;
-    using Function = CUfunction;
-    using Stream = cudaStream_t;
-}
-
-
 #endif
 
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include "jit_types.hpp"
 
 namespace dmk::gpu::jit {
+
+#ifdef DMK_GPU_BACKEND_HIP
+using Module = hipModule_t;
+using Function = hipFunction_t;
+#else
+using Module = CUmodule;
+using Function = CUfunction;
+#endif
 
 class JitKernel {
   public:
@@ -56,7 +46,7 @@ class JitKernel {
     Function function() const { return function_; }
 
     template <class... Args>
-    void launch(dim3 grid, dim3 block, size_t shared_bytes, Stream stream, Args &...args) const {
+    void launch(dim3 grid, dim3 block, size_t shared_bytes, gpuStream_t stream, Args &...args) const {
         if (!function_) {
             throw std::runtime_error("JitKernel::launch: function_ is nullptr!");
         }
@@ -70,7 +60,7 @@ class JitKernel {
     Module module_ = nullptr;
     Function function_ = nullptr;
 
-    void launch_impl(dim3 grid, dim3 block, size_t shared_bytes, Stream stream, void **kernel_args) const;
+    void launch_impl(dim3 grid, dim3 block, size_t shared_bytes, gpuStream_t stream, void **kernel_args) const;
 
     void unload() noexcept;
 };

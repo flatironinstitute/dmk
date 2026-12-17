@@ -20,6 +20,8 @@
 
 namespace dmk {
 
+using namespace dmk::gpu;
+
 struct NvtxRange {
     explicit NvtxRange(const char *name) { nvtxRangePush(name); }
     ~NvtxRange() { nvtxRangePop(); }
@@ -27,10 +29,10 @@ struct NvtxRange {
 
 // One stream for every GpuState, so what one state returns to the pool serves the next. Blocking, so it
 // stays ordered with the legacy stream cuFINUFFT works on.
-static cudaStream_t esp_stream() {
-    static cudaStream_t stream = [] {
-        cudaStream_t s = nullptr;
-        DMK_CHECK_CUDA(cudaStreamCreate(&s));
+static gpuStream_t esp_stream() {
+    static gpuStream_t stream = [] {
+        gpuStream_t s = nullptr;
+        DMK_CHECK_GPU(gpuStreamCreate(&s));
         return s;
     }();
     return stream;
@@ -74,9 +76,9 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
         std::vector<float> h_scaling_coeffs_f(ntot);
         for (long long i = 0; i < ntot; ++i)
             h_scaling_coeffs_f[i] = float(h_scaling_coeffs[i]);
-        cudaMemcpy(gpu->d_scaling_coeffs, h_scaling_coeffs_f.data(), ntot * real_sz, cudaMemcpyHostToDevice);
+        gpuMemcpy(gpu->d_scaling_coeffs, h_scaling_coeffs_f.data(), ntot * real_sz, gpuMemcpyHostToDevice);
     } else {
-        cudaMemcpyAsync(gpu->d_scaling_coeffs, h_scaling_coeffs, ntot * real_sz, cudaMemcpyHostToDevice, gpu->stream);
+        gpuMemcpyAsync(gpu->d_scaling_coeffs, h_scaling_coeffs, ntot * real_sz, gpuMemcpyHostToDevice, gpu->stream);
     }
 
     // One grid per spread channel and one per output component; the Stresslet needs 9 + 3.
@@ -85,7 +87,7 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
     gpu->d_b = dmk::gpu::helpers::pool_alloc(std::size_t(dims.n_channels) * ntot * complex_sz, gpu->stream);
     gpu->d_u_hat = dmk::gpu::helpers::pool_alloc(std::size_t(dims.out_dim) * ntot * complex_sz, gpu->stream);
 
-    // cuFFT's work area comes from the pool too, rather than from its own cudaMalloc.
+    // cuFFT's work area comes from the device pool too.
     if (cufftCreate(&gpu->fft_plan) != CUFFT_SUCCESS)
         throw std::runtime_error("GpuState: cufftCreate failed");
     gpu->fft_plan_valid = true;
@@ -166,14 +168,14 @@ GpuState *gpu_create_state(const GpuPlanConfig &cfg) {
         gpu->d_nbc_tab = static_cast<int *>(dmk::gpu::helpers::pool_alloc(ntab * sizeof(int), gpu->stream));
         gpu->d_off_tab = dmk::gpu::helpers::pool_alloc(ntab * real_sz, gpu->stream);
         // Blocking: the host tables are locals about to go out of scope.
-        cudaMemcpy(gpu->d_nbc_tab, h_nbc_tab.data(), ntab * sizeof(int), cudaMemcpyHostToDevice);
+        gpuMemcpy(gpu->d_nbc_tab, h_nbc_tab.data(), ntab * sizeof(int), gpuMemcpyHostToDevice);
         if (use_float) {
             std::vector<float> h_off_tab_f(ntab);
             for (int i = 0; i < ntab; ++i)
                 h_off_tab_f[i] = float(h_off_tab[i]);
-            cudaMemcpy(gpu->d_off_tab, h_off_tab_f.data(), ntab * real_sz, cudaMemcpyHostToDevice);
+            gpuMemcpy(gpu->d_off_tab, h_off_tab_f.data(), ntab * real_sz, gpuMemcpyHostToDevice);
         } else {
-            cudaMemcpy(gpu->d_off_tab, h_off_tab.data(), ntab * real_sz, cudaMemcpyHostToDevice);
+            gpuMemcpy(gpu->d_off_tab, h_off_tab.data(), ntab * real_sz, gpuMemcpyHostToDevice);
         }
     }
 
@@ -244,22 +246,22 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
     {
         NvtxRange range("long_range/spread");
         // cuFINUFFT is on the default stream, our copies on gpu.stream: sync before setpts.
-        cudaError_t cerr = cudaDeviceSynchronize();
-        if (cerr != cudaSuccess)
+        gpuError_t cerr = gpuDeviceSynchronize();
+        if (cerr != gpuSuccess)
             throw std::runtime_error(std::string("long_range_gpu: pre-setpts sync failed: ") +
-                                     cudaGetErrorString(cerr));
+                                     gpuGetErrorString(cerr));
 
         int ier = cufinufft_setpts_t<Real>(gpu.cfnufft_plan_1, n, const_cast<Real *>(d_x), const_cast<Real *>(d_y),
                                            const_cast<Real *>(d_z));
         if (ier != 0) {
-            cudaError_t last = cudaGetLastError();
+            gpuError_t last = gpuGetLastError();
             throw std::runtime_error("long_range_gpu: cufinufft_setpts spread failed, ier=" + std::to_string(ier) +
-                                     ", last CUDA error: " + cudaGetErrorString(last));
+                                     ", last GPU error: " + gpuGetErrorString(last));
         }
 
         for (int ch = 0; ch < nch; ++ch) {
             // Zero before spreading -- cuFINUFFT accumulates into the output buffer.
-            cudaMemsetAsync(d_b + ch * ntot, 0, ntot * sizeof(ComplexT<Real>), gpu.stream);
+            gpuMemsetAsync(d_b + ch * ntot, 0, ntot * sizeof(ComplexT<Real>), gpu.stream);
             ier = cufinufft_execute_t<Real>(gpu.cfnufft_plan_1, const_cast<ComplexT<Real> *>(d_c) + ch * n,
                                             d_b + ch * ntot);
             if (ier != 0)
@@ -384,7 +386,7 @@ static EvalBuffers<Real> upload_inputs(GpuState *gpu, int n, const KernelDims &d
     for (int k = 0; k < dims.out_dim; ++k)
         b.out[k] = out0 + std::size_t(k) * n;
 
-    cudaMemcpyAsync(b.pos_aos, r_src, 3 * std::size_t(n) * sizeof(Real), cudaMemcpyHostToDevice, gpu->stream);
+    gpuMemcpyAsync(b.pos_aos, r_src, 3 * std::size_t(n) * sizeof(Real), gpuMemcpyHostToDevice, gpu->stream);
 
     if (dims.normal_dim > 0) {
         if (!normals)
@@ -397,14 +399,14 @@ static EvalBuffers<Real> upload_inputs(GpuState *gpu, int n, const KernelDims &d
                 packed[dims.charge_dim * i + dims.in_dim + k] = normals[dims.normal_dim * i + k];
         }
         // Blocking: `packed` is a local about to go out of scope.
-        cudaMemcpy(b.charges, packed.data(), packed.size() * sizeof(Real), cudaMemcpyHostToDevice);
+        gpuMemcpy(b.charges, packed.data(), packed.size() * sizeof(Real), gpuMemcpyHostToDevice);
     } else {
-        cudaMemcpyAsync(b.charges, charges, std::size_t(dims.charge_dim) * n * sizeof(Real), cudaMemcpyHostToDevice,
+        gpuMemcpyAsync(b.charges, charges, std::size_t(dims.charge_dim) * n * sizeof(Real), gpuMemcpyHostToDevice,
                         gpu->stream);
     }
 
     // The passes accumulate with +=, so the accumulators start at zero.
-    cudaMemsetAsync(out0, 0, std::size_t(dims.out_dim) * n * sizeof(Real), gpu->stream);
+    gpuMemsetAsync(out0, 0, std::size_t(dims.out_dim) * n * sizeof(Real), gpu->stream);
     return b;
 }
 
@@ -440,9 +442,9 @@ template <typename Real>
 static void download_outputs(GpuState *gpu, int n, const KernelDims &dims, const EvalBuffers<Real> &b,
                              const std::array<std::span<Real>, 4> &sp) {
     NvtxRange range("eval/download_output");
-    cudaStreamSynchronize(gpu->stream);
+    gpuStreamSynchronize(gpu->stream);
     for (int k = 0; k < dims.out_dim; ++k)
-        cudaMemcpy(sp[k].data(), b.out[k], n * sizeof(Real), cudaMemcpyDeviceToHost);
+        gpuMemcpy(sp[k].data(), b.out[k], n * sizeof(Real), gpuMemcpyDeviceToHost);
 }
 
 // Vector-field kernels report velocity, potential-family kernels pot + gradient, as EspPlan::eval.

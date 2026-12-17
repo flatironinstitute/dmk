@@ -17,6 +17,7 @@
 #include <thrust/device_ptr.h>
 #include <thrust/device_reference.h>
 
+#include <cuda/runtime.hpp>
 #include "dmk/cuda/helpers.hpp"
 
 namespace dmk::gpu {
@@ -84,7 +85,7 @@ class DeviceVector {
         const std::size_t cap = std::max(n, 2 * cap_);
         T *const p = static_cast<T *>(helpers::pool_alloc(cap * sizeof(T), 0));
         if (n_)
-            DMK_CHECK_CUDA(cudaMemcpyAsync(p, p_, n_ * sizeof(T), cudaMemcpyDeviceToDevice, 0));
+            DMK_CHECK_GPU(gpuMemcpyAsync(p, p_, n_ * sizeof(T), gpuMemcpyDeviceToDevice, 0));
         const std::size_t n_keep = n_;
         release();
         p_ = p;
@@ -108,10 +109,10 @@ class DeviceVector {
         if (!n_)
             return;
         if constexpr (std::is_same_v<It, iterator> || std::is_same_v<It, const_iterator>)
-            DMK_CHECK_CUDA(
-                cudaMemcpyAsync(p_, thrust::raw_pointer_cast(first), n_ * sizeof(T), cudaMemcpyDeviceToDevice, 0));
+            DMK_CHECK_GPU(
+                gpuMemcpyAsync(p_, thrust::raw_pointer_cast(first), n_ * sizeof(T), gpuMemcpyDeviceToDevice, 0));
         else if constexpr (std::is_pointer_v<It>)
-            DMK_CHECK_CUDA(cudaMemcpyAsync(p_, first, n_ * sizeof(T), cudaMemcpyHostToDevice, 0));
+            DMK_CHECK_GPU(gpuMemcpyAsync(p_, first, n_ * sizeof(T), gpuMemcpyHostToDevice, 0));
         else
             thrust::copy(first, last, begin());
     }

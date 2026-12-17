@@ -10,7 +10,7 @@
 
 #include <sctl/morton.hpp>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 
 #include <functional>
 

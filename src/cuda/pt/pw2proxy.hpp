@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include <cuda_runtime.h>
+#include <cuda/runtime.hpp>
 #include <dmk/cuda/pw2proxy_kernelargs.hpp>
 
 namespace dmk::gpu::pt {
@@ -19,6 +19,6 @@ namespace dmk::gpu::pt {
 // different tuned configs).
 template <typename Real>
 void launch_pw2proxy(std::vector<dmk::gpu::PwToProxyArgs<Real>> &args_h, Real *proxy_flat, std::size_t proxy_count,
-                     cudaStream_t stream, std::string_view variant = "");
+                     gpuStream_t stream, std::string_view variant = "");
 
 } // namespace dmk::gpu::pt
