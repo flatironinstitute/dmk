@@ -4,6 +4,7 @@
 #include "../jit/jit_cache.hpp"
 #include "../jit/jit_kernel.hpp"
 #include "../jit/jit_source_utils.hpp"
+#include "jit_preludes.hpp"
 #include "launchers.hpp"
 
 #include <dmk.h>
@@ -41,7 +42,7 @@ using jit::JitKey;
 //                         but keep every source, which isolates its overhead and leaves
 //                         output unchanged, 3 = cull compacting source data (the default;
 //                         1 loses to 0 because an index list is a dependent LDS -> LDS chain)
-//   DMK_DIRECT_CULL_TILE  lanes per cull group; must be a power-of-two divisor of 32
+//   DMK_DIRECT_CULL_TILE  lanes per cull group, a power-of-two divisor of the warp size
 //   DMK_DIRECT_EVAL_UNROLL  unroll factor for the survivor loop. A knob and not a tuning
 //                         axis because the grid is exhaustive and compiles inside the benchmark
 //   DMK_DIRECT_N3L        0 keeps the Newton's-third-law variant out of the tuning space
@@ -60,23 +61,6 @@ std::string fnv1a_hex(const std::string &text) {
     }
     std::ostringstream ss;
     ss << std::hex << h;
-    return ss.str();
-}
-
-// Emit a compile-time coefficient struct matching the horner_const<Coeffs>
-// contract in pt/direct.cu (size + __device__ constexpr at(i)).
-template <typename Real>
-std::string emit_coeff_struct(const char *name, const std::vector<Real> &coeffs) {
-    std::ostringstream ss;
-    ss << std::setprecision(std::numeric_limits<Real>::max_digits10);
-    ss << "struct " << name << " {\n";
-    ss << "    static constexpr int size = " << coeffs.size() << ";\n";
-    ss << "    __device__ static constexpr Real at(int i) {\n";
-    ss << "        constexpr Real data[size] = {\n";
-    for (std::size_t i = 0; i < coeffs.size(); ++i) {
-        ss << "            Real{" << coeffs[i] << "}" << (i + 1 < coeffs.size() ? "," : "") << "\n";
-    }
-    ss << "        };\n        return data[i];\n    }\n};\n\n";
     return ss.str();
 }
 
@@ -133,8 +117,10 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
     // The shift table is only built for periodic trees, so its presence is the flag.
     const bool periodic = s.topology.d_list1_shift.size() != 0;
 
+    static JitCache cache;
+    const int warp_size = cache.device_arch().warp_size;
     const int prefilter = env_int("DMK_DIRECT_PREFILTER", 3);
-    const int cull_tile = env_int("DMK_DIRECT_CULL_TILE", 32);
+    const int cull_tile = env_int("DMK_DIRECT_CULL_TILE", warp_size);
     const int eval_unroll = env_int("DMK_DIRECT_EVAL_UNROLL", 4);
     const int prefilter_stats = (prefilter != 0) ? env_int("DMK_DIRECT_PREFILTER_STATS", 0) : 0;
     // Only PREFILTER 3 can skip the staged source tile; the other modes re-read a source once
@@ -144,24 +130,24 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
     const int stage_src = (prefilter == 3) ? env_int("DMK_DIRECT_STAGE_SRC", 0) : 1;
     if (prefilter < 0 || prefilter > 3)
         throw std::runtime_error("DMK_DIRECT_PREFILTER must be 0, 1, 2 or 3");
-    if (cull_tile < 1 || cull_tile > 32 || 32 % cull_tile != 0)
-        throw std::runtime_error("DMK_DIRECT_CULL_TILE must be a power-of-two divisor of 32");
+    if (cull_tile < 1 || cull_tile > warp_size || warp_size % cull_tile != 0)
+        throw std::runtime_error("DMK_DIRECT_CULL_TILE must be a power-of-two divisor of " + std::to_string(warp_size));
     if (eval_unroll < 1)
         throw std::runtime_error("DMK_DIRECT_EVAL_UNROLL must be positive");
-    const int n_cull_groups = 32 / cull_tile;
+    const int n_cull_groups = warp_size / cull_tile;
 
     // Staged source tile, plus (when culling) the per-cull-group target boxes and one
-    // 32-entry survivor list per cull group per warp. The list holds source indices
+    // warp-sized survivor list per cull group per warp. The list holds source indices
     // (PREFILTER 1/2) or the compacted source data (PREFILTER 3). Must match the carve-up
     // in DirectByBoxBody exactly.
-    // N3L also stages up to 32 survivors per warp, twice over, with each one's output offset.
+    // N3L also stages two copies of each lane's survivor and one output offset per lane.
     const auto shared_bytes_for = [&](int src_tile, int block_size, int targets, bool n3l) {
         std::size_t bytes = stage_src ? std::size_t(src_tile) * values_per_source * sizeof(Real) : 0;
         if (prefilter == 0)
             return bytes;
-        const std::size_t warps = std::size_t(block_size / 32);
+        const std::size_t warps = std::size_t(block_size / warp_size);
         bytes += warps * targets * n_cull_groups * 2 * DIM * sizeof(Real);
-        const std::size_t slots = warps * n_cull_groups * 32;
+        const std::size_t slots = warps * n_cull_groups * warp_size;
         // PREFILTER 3 pads each compacted source to a 16-byte multiple so the inner loop can
         // fetch it with one aligned vector load; must match VPS_PAD in DirectByBoxBody.
         const std::size_t vec_n = 16 / sizeof(Real);
@@ -171,7 +157,7 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
         bytes += (prefilter == 3) ? slots * vps_pad * sizeof(Real)
                                   : ((slots * sizeof(int) + sizeof(Real) - 1) / sizeof(Real)) * sizeof(Real);
         if (n3l)
-            bytes += warps * (64 * vps_pad * sizeof(Real) + 32 * sizeof(long));
+            bytes += warps * warp_size * (2 * vps_pad * sizeof(Real) + sizeof(long));
         return bytes;
     };
 
@@ -179,7 +165,7 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
     // are the sources (the src pass) and the kernel's reaction is its own output with the
     // gradient negated: one charge, no normal, no periodic images.
     const bool n3l_src = env_int("DMK_DIRECT_N3L", 1) && !periodic && input_dim == 1 && normal_dim == 0 &&
-                         prefilter == 3 && cull_tile == 32 && !stage_src && !prefilter_stats;
+                         prefilter == 3 && cull_tile == warp_size && !stage_src && !prefilter_stats;
 
     // Selectivity counters live in a small static device buffer: this is a dev-only knob,
     // so it is not worth a State member, and it forces a sync to read back.
@@ -230,7 +216,6 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
     a_trg.pot_flat = s.outputs.d_pot_direct_trg.data();
     a_trg.pot_offsets = s.outputs.d_pot_trg_offsets.data();
 
-    static JitCache cache;
     static std::mutex plan_mtx;
     static std::map<std::string, std::pair<std::shared_ptr<jit::JitKernel>, TuningParams>> plans;
 
@@ -271,8 +256,8 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
         // The prefilter changes the shared-memory budget and the inner loop, so it needs
         // its own tuning entry; without this a config cached for one variant is silently
         // reused for another and the comparison measures nothing.
-        tune_key_ss << "|pf=" << prefilter << "|ct=" << cull_tile << "|pfs=" << prefilter_stats << "|eu=" << eval_unroll
-                    << "|ss=" << stage_src << "|n3l=" << n3l_ok;
+        tune_key_ss << "|warp=" << warp_size << "|pf=" << prefilter << "|ct=" << cull_tile
+                    << "|pfs=" << prefilter_stats << "|eu=" << eval_unroll << "|ss=" << stage_src << "|n3l=" << n3l_ok;
         tune_key_ss << "|src=" << jit::jit_source_hash("pt/direct.cu")
                     << "|ev=" << jit::jit_header_hash("dmk/cuda/poly_evaluators_device.hpp");
         const std::string tune_key = tune_key_ss.str();
@@ -338,6 +323,7 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
             // module cache key, which the coefficient-derived kernel_name cannot
             // distinguish: the two variants bake identical coefficients.
             key.params["PERIODIC"] = periodic ? 1 : 0;
+            key.params["WARP_SIZE"] = warp_size;
             key.params["PREFILTER"] = prefilter;
             key.params["CULL_TILE"] = cull_tile;
             key.params["EVAL_UNROLL"] = eval_unroll;
@@ -356,7 +342,8 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
             {"TARGETS_PER_THREAD", {1, 2, 3, 4}},
             {"BOXES_PER_BLOCK", {1, 2, 4, 8}},
         };
-        TuningParams defaults{{"SRC_TILE", 32}, {"BLOCK_SIZE", 128}, {"TARGETS_PER_THREAD", 1}, {"BOXES_PER_BLOCK", 1}};
+        TuningParams defaults{
+            {"SRC_TILE", warp_size}, {"BLOCK_SIZE", 128}, {"TARGETS_PER_THREAD", 1}, {"BOXES_PER_BLOCK", 1}};
         if (n3l_ok) {
             space.push_back({"N3L", {0, 1}});
             defaults["N3L"] = 1;
@@ -365,17 +352,17 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
         const auto constraint = [&](const TuningParams &p) {
             const int st = p.at("SRC_TILE"), bs = p.at("BLOCK_SIZE"), tg = p.at("TARGETS_PER_THREAD");
             const bool n3l = p.count("N3L") && p.at("N3L");
-            if (st <= 0 || bs <= 0 || bs > prop.maxThreadsPerBlock || bs % 32 != 0 || tg < 1 || tg > 4)
+            if (st <= 0 || bs <= 0 || bs > prop.maxThreadsPerBlock || tg < 1 || tg > 4)
                 return false;
             // Several boxes per block: whole warps each, and no block barrier (the unstaged cull).
             const int bpb = p.at("BOXES_PER_BLOCK");
-            if (bs % (32 * bpb) != 0 || (bpb > 1 && (prefilter != 3 || stage_src)))
+            if (bpb < 1 || bs % (warp_size * bpb) != 0 || (bpb > 1 && (prefilter != 3 || stage_src)))
                 return false;
             // Unstaged, SRC_TILE reaches nothing, so collapse the axis instead of timing the
             // same kernel seven times.
             if (!stage_src && st != defaults.at("SRC_TILE"))
                 return false;
-            if (n3l && tg != 1)
+            if (n3l && (!n3l_ok || tg != 1))
                 return false;
             return shared_bytes_for(st, bs, tg, n3l) <= max_shared;
         };
@@ -386,11 +373,15 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
 
         // The stats kernel recomputes every pair distance to measure what the cull *should*
         // have kept, so it is far slower than the real one and nobody runs it for speed.
-        // Tuning it would JIT and benchmark the whole grid of a kernel that does not matter.
+        // Narrow cull groups can exceed the shared-memory limit at the default block size,
+        // particularly on wider warps. Pick a feasible shape without benchmarking it.
         const auto precompile = [&](const TuningParams &p) { get_kernel(p); };
-        const TuningParams config = prefilter_stats ? defaults
-                                                    : autotune_config(tune_key, "PtDirectKernel", space, defaults,
-                                                                      constraint, benchmark, precompile, {});
+        const TuningParams config =
+            prefilter_stats ? jit::nearest_feasible(space, defaults, constraint, {})
+                            : autotune_config(tune_key, "PtDirectKernel", space, defaults, constraint, benchmark,
+                                              precompile, {});
+        if (prefilter_stats && !constraint(config))
+            throw std::runtime_error("DMK_DIRECT_PREFILTER_STATS cannot fit this cull tile in shared memory");
         std::pair<std::shared_ptr<jit::JitKernel>, TuningParams> plan{get_kernel(config), config};
 
         std::lock_guard<std::mutex> lock(plan_mtx);
@@ -420,11 +411,11 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
         // cull only sells Horner reductions below that line -- above it, only discovery cost.
         // `work` is the warp-iteration count: the warp runs max-over-groups times, not
         // mean-over-groups, so it -- not survived% -- is what is comparable across CULL_TILE.
-        // At CULL_TILE=32 work% and survived% coincide by construction.
+        // With a warp-wide cull group, work% and survived% coincide by construction.
         // Geometry is echoed because the counters depend on it: BLOCK_SIZE and
         // TARGETS_PER_THREAD decide which targets share a warp (and so how tight a cull
-        // group's box is), and SRC_TILE sets the chunking. Stats runs use the defaults, not
-        // the tuned config, so these are not necessarily production's numbers.
+        // group's box is), and SRC_TILE sets the chunking. Stats use the nearest feasible
+        // defaults, so production may use a different configuration.
         const TuningParams &cfg = plan.second;
         std::fprintf(stderr,
                      "[dmk direct prefilter] pf=%d cull_tile=%d block=%d targets=%d src_tile=%d\n"
@@ -433,7 +424,7 @@ void direct(State<Real, DIM> &s, gpuStream_t stream) {
                      "warp_needed=%.1f%% | lane-pairs in range=%.2f%% (floor)\n",
                      prefilter, cull_tile, cfg.at("BLOCK_SIZE"), cfg.at("TARGETS_PER_THREAD"), cfg.at("SRC_TILE"), h[0],
                      pct(double(h[1]), scanned), pct(double(h[2]), scanned), pct(double(h[1]) - double(h[2]), scanned),
-                     pct(double(h[5]), sources), pct(double(h[4]), sources), pct(double(h[3]), sources * 32.0));
+                     pct(double(h[5]), sources), pct(double(h[4]), sources), pct(double(h[3]), sources * warp_size));
     }
 }
 

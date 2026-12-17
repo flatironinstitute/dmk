@@ -3,6 +3,7 @@
 #include "../jit/jit_cache.hpp"
 #include "../jit/jit_kernel.hpp"
 #include "../jit/jit_source_utils.hpp"
+#include "jit_preludes.hpp"
 #include "launchers.hpp"
 #include "tensorprod.hpp"
 
@@ -33,33 +34,6 @@ int c2p_src_unroll(int n_charge_dim) {
     if (value && *value)
         return std::atoi(value);
     return n_charge_dim > 1 ? 2 : 4;
-}
-
-// Spatial tiles ordered live-first, as a device array baked into the JIT source. The order
-// depends on the tile shape, which is a tuning parameter, so it cannot be a single uploaded
-// table. Live-first makes the dead-tile test warp-uniform: threads take consecutive tiles, so
-// only the warps straddling the boundary diverge, where a per-tile test diverged everywhere.
-std::string c2p_tile_order_prelude(int n_order, int it, int jt, int kt, int ball_r2) {
-    const int ti = (n_order + it - 1) / it, tj = (n_order + jt - 1) / jt, tk = (n_order + kt - 1) / kt;
-    std::vector<int> live, dead;
-    for (int k = 0; k < tk; ++k)
-        for (int j = 0; j < tj; ++j)
-            for (int i = 0; i < ti; ++i) {
-                const int i0 = i * it, j0 = j * jt, k0 = k * kt;
-                const int flat = i + j * ti + k * ti * tj;
-                if (!ball_r2 || i0 * i0 + j0 * j0 + k0 * k0 <= ball_r2)
-                    live.push_back(flat);
-                else
-                    dead.push_back(flat);
-            }
-    std::ostringstream os;
-    os << "__device__ constexpr int kTileOrder[] = {";
-    for (int v : live)
-        os << v << ",";
-    for (int v : dead)
-        os << v << ",";
-    os << "};\nconstexpr int N_LIVE_SPATIAL_TILES = " << live.size() << ";\n\n";
-    return os.str();
 }
 
 std::size_t c2p_shared_bytes(int n_order, int n_charge_dim, int chunk, std::size_t sizeof_real) {

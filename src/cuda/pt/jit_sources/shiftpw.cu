@@ -21,12 +21,20 @@ struct alignas(2 * sizeof(Real)) complx {
 // for L1 to hold on to and no reason to spend a line on it. .cg rather than .cs because the
 // L2 hit rate is doing real work here and .cs would evict-first there too.
 __device__ __forceinline__ complx<float> load_stream(const complx<float> *p) {
+#ifdef __CUDA_ARCH__
     const float2 v = __ldcg(reinterpret_cast<const float2 *>(p));
     return complx<float>{v.x, v.y};
+#else
+    return *p;
+#endif
 }
 __device__ __forceinline__ complx<double> load_stream(const complx<double> *p) {
+#ifdef __CUDA_ARCH__
     const double2 v = __ldcg(reinterpret_cast<const double2 *>(p));
     return complx<double>{v.x, v.y};
+#else 
+    return *p;
+#endif
 }
 
 __device__ __forceinline__ complx<Real> cmul(complx<Real> a, complx<Real> b) {

@@ -1,18 +1,25 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "jit_test_utils.hpp"
+
 #include <cuda/runtime.hpp>
 #include <cuda/jit/jit_cache.hpp>
 #include <cuda/jit/jit_compiler.hpp>
 #include <cuda/jit/jit_kernel.hpp>
 #include <cuda/jit/jit_source_utils.hpp>
+#include <dmk/cuda/direct_freespace_kernelargs.hpp>
 #include <dmk/cuda/self_correction_kernelargs.hpp>
 
-#include <memory>
+#include <cmath>
+#include <string>
+#include <type_traits>
 
 namespace {
 using namespace dmk::gpu;
 using namespace dmk::gpu::jit;
+using jit_test::no_device;
+using jit_test::upload;
 
 constexpr char kernel_name[] = "PtSelfCorrectionKernel";
 
@@ -23,36 +30,65 @@ CompiledBinary compile_self_correction(const DeviceArchitecture &arch) {
     return JitCompiler{}.compile(source, key.name + ".cu", arch);
 }
 
-template <typename Real>
-void check_self_correction(const DeviceArchitecture &arch, BinaryFormat expected) {
-    CAPTURE(arch.target);
-    const auto binary = compile_self_correction<Real>(arch);
+// Match the fixed launch parameters in direct_freespace.cpp.
+constexpr int block_size = 256;
+constexpr int src_tile = 256;
+constexpr int src_split = 4;
 
+template <typename Real>
+JitKey laplace_key(const DeviceArchitecture &arch) {
+    return {.name = "DirectFreeKernel_laplace_3d_el1",
+            .real = jit_real_name<Real>(),
+            .device_arch = arch,
+            .params = {{"BLOCK_SIZE", block_size}, {"SRC_TILE", src_tile}, {"SRC_SPLIT", src_split}}};
+}
+
+std::string laplace_source(const JitKey &key) {
+    const std::string prelude = "#define DMK_DIRECT_KERNEL_NAME " + key.name +
+                                "\n#define DMK_DIRECT_EVALUATOR LaplaceFreeEvaluator3D<1>\n";
+    return make_stage_source("direct/direct_freespace.cu", key, prelude, "DirectFreespace");
+}
+
+void check_binary(const CompiledBinary &binary, BinaryFormat expected) {
     INFO(binary.log);
     CHECK_FALSE(binary.image.empty());
     CHECK(binary.format == expected);
+}
+
+template <typename Real>
+void check_self_correction(const DeviceArchitecture &arch, BinaryFormat expected) {
+    CAPTURE(arch.target);
+    check_binary(compile_self_correction<Real>(arch), expected);
+}
+
+template <typename Real>
+void check_laplace(const DeviceArchitecture &arch, BinaryFormat expected) {
+    CAPTURE(arch.target);
+    const auto key = laplace_key<Real>(arch);
+    check_binary(JitCompiler{}.compile(laplace_source(key), key.name + ".cu", arch), expected);
 }
 
 #ifdef DMK_TEST_HIP
 TEST_CASE_TEMPLATE("[HIPRTC] self-correction produces an AMD code object", Real, float, double) {
     check_self_correction<Real>({GpuVendor::AMD, "gfx942", 64}, BinaryFormat::AMD_CODE_OBJECT);
 }
+
+TEST_CASE_TEMPLATE("[HIPRTC] LaplaceFreeEvaluator3D produces an AMD code object", Real, float, double) {
+    check_laplace<Real>({GpuVendor::AMD, "gfx942", 64}, BinaryFormat::AMD_CODE_OBJECT);
+}
 #elif defined(DMK_TEST_CUDA)
 TEST_CASE_TEMPLATE("[NVRTC] self-correction produces a CUBIN", Real, float, double) {
     check_self_correction<Real>({GpuVendor::NVIDIA, "sm_80", 32}, BinaryFormat::CUBIN);
+}
+
+TEST_CASE_TEMPLATE("[NVRTC] LaplaceFreeEvaluator3D produces a CUBIN", Real, float, double) {
+    check_laplace<Real>({GpuVendor::NVIDIA, "sm_80", 32}, BinaryFormat::CUBIN);
 }
 
 TEST_CASE_TEMPLATE("[NVRTC] self-correction falls back to PTX for a virtual architecture", Real, float, double) {
     check_self_correction<Real>({GpuVendor::NVIDIA, "compute_80", 32}, BinaryFormat::PTX);
 }
 #endif
-
-// Keep the offline compiler cases available on hosts without a GPU.
-bool no_device() {
-    int count = 0;
-    const auto status = gpuGetDeviceCount(&count);
-    return status == gpuErrorNoDevice || (status == gpuSuccess && count == 0);
-}
 
 TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest::skip(no_device()), Real, float, double) {
     const auto arch = query_device_architecture();
@@ -71,10 +107,7 @@ TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest
         Real potential[2] = {10, 1};
     } host;
 
-    Data *ptr = nullptr;
-    REQUIRE(gpuMalloc(&ptr, sizeof(host)) == gpuSuccess);
-    std::unique_ptr<Data, decltype(&gpuFree)> device(ptr, gpuFree);
-    REQUIRE(gpuMemcpy(ptr, &host, sizeof(host), gpuMemcpyHostToDevice) == gpuSuccess);
+    auto device = upload(host);
 
     dmk::gpu::SelfCorrectionArgs<Real> args{
         .direct_work = &device->box,
@@ -93,10 +126,67 @@ TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest
     kernel.launch(dim3(1), dim3(128), 0, nullptr, args);
 
     REQUIRE(gpuDeviceSynchronize() == gpuSuccess);
-    REQUIRE(gpuMemcpy(&host, ptr, sizeof(host), gpuMemcpyDeviceToHost) == gpuSuccess);
+    REQUIRE(gpuMemcpy(&host, device.get(), sizeof(host), gpuMemcpyDeviceToHost) == gpuSuccess);
 
     CHECK(host.potential[0] == Real{4}); // 10 - 2 * 3
     CHECK(host.potential[1] == Real{5}); // 1 - 2 * (-2)
+}
+
+TEST_CASE_TEMPLATE("[JIT] LaplaceFreeEvaluator3D matches a CPU direct sum" * doctest::skip(no_device()), Real, float,
+                   double) {
+    // One extra source and target exercise a partial tile and a partial block.
+    constexpr int targets_per_block = block_size / src_split;
+    constexpr int n_src = src_tile + 1;
+    constexpr int n_trg = targets_per_block + 1;
+    constexpr int first_target = n_src - n_trg;
+    struct Data {
+        Real xyz[3 * n_src];
+        Real charge[n_src];
+        Real potential[n_trg];
+    } host{};
+
+    for (int i = 0; i < n_src; ++i) {
+        host.xyz[3 * i] = i % 8;
+        host.xyz[3 * i + 1] = (i / 8) % 8;
+        host.xyz[3 * i + 2] = i / 64;
+        host.charge[i] = 1 + i % 5;
+    }
+
+    auto device = upload(host);
+    JitCache cache;
+    const auto key = laplace_key<Real>(cache.device_arch());
+    CAPTURE(key.device_arch.target);
+    const auto kernel = cache.get_kernel_from_source(key, [&] { return laplace_source(key); });
+
+    // Use the last n_trg sources as targets so every target has a coincident pair.
+    DirectFreespaceArgs<Real> args{.n_src = n_src,
+                                   .n_trg = n_trg,
+                                   .r_src = device->xyz,
+                                   .charge = device->charge,
+                                   .r_trg = device->xyz + 3 * first_target,
+                                   .pot = device->potential};
+    // Three coordinates and one charge per source, one partial potential per thread.
+    constexpr auto shared_bytes = (4 * src_tile + block_size) * sizeof(Real);
+    constexpr int grid = (n_trg + targets_per_block - 1) / targets_per_block;
+    kernel->launch(dim3(grid), dim3(block_size), shared_bytes, nullptr, args);
+    REQUIRE(gpuDeviceSynchronize() == gpuSuccess);
+    REQUIRE(gpuMemcpy(host.potential, device->potential, sizeof(host.potential), gpuMemcpyDeviceToHost) == gpuSuccess);
+
+    constexpr double tol = std::is_same_v<Real, float> ? 1e-5 : 1e-12;
+    for (int t = 0; t < n_trg; ++t) {
+        CAPTURE(t);
+        double expected = 0;
+        for (int s = 0; s < n_src; ++s) {
+            double r2 = 0;
+            for (int k = 0; k < 3; ++k) {
+                const double dx = host.xyz[3 * (first_target + t) + k] - host.xyz[3 * s + k];
+                r2 += dx * dx;
+            }
+            if (r2 > 0)
+                expected += host.charge[s] / std::sqrt(r2);
+        }
+        CHECK(host.potential[t] == doctest::Approx(expected).epsilon(tol));
+    }
 }
 
 } // namespace

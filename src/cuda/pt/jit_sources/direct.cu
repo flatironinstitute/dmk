@@ -1,7 +1,7 @@
 // V2 point-tree near-field (direct) device kernel. The launcher prepends a
 // prelude defining Real, the DMK_DIRECT_KERNEL_NAME symbol, the baked-literal
 // coefficient struct(s), the DMK_DIRECT_EVALUATOR typedef, and the SRC_TILE /
-// BLOCK_SIZE / TARGETS_PER_THREAD constants. Coefficients are compile-time
+// BLOCK_SIZE / WARP_SIZE / TARGETS_PER_THREAD constants. Coefficients are compile-time
 // literals folded straight into the FMAs (no runtime coeff buffer, no AOT).
 //
 // Scalar potential kernels (Laplace, Sqrt-Laplace; 2D + 3D), Laplace-dipole
@@ -73,11 +73,11 @@ struct LevelBinder<YukawaLevelsCuda<EVAL_LEVEL, LEVEL0, C0, Rest...>> {
 
 // Source pre-filtering (PREFILTER != 0).
 //
-// A warp evaluates one broadcast source against 32 targets in lockstep, so it pays a
+// A warp evaluates one broadcast source against its targets in lockstep, so it pays a
 // full Horner whenever *any* lane is in range. The useful question is therefore per
 // target tile, not per pair: take the tight AABB of a CULL_TILE group of lanes'
 // targets, measure each source's squared distance to that box, and drop the sources no
-// lane in the group can reach. __ballot_sync + __popc compacts the survivors into
+// lane in the group can reach. A ballot and population count compact the survivors into
 // shared memory so the accumulate loop stays dense and unrolled. The evaluator's own
 // R2 < d2max mask remains the exact arbiter; this only removes work.
 __device__ __forceinline__ Real cull_min(Real a, Real b) { return a < b ? a : b; }
@@ -93,7 +93,16 @@ constexpr Real kCullSlack = Real{1e-5};
 // cutoff, small enough that its square stays finite in fp32.
 constexpr Real kCullFar = Real{1e18};
 
-constexpr unsigned kFullWarp = 0xffffffffu;
+static_assert(WARP_SIZE == 32 || WARP_SIZE == 64);
+// HIP's synchronized intrinsics take 64-bit masks even on wave32 devices.
+#ifdef __AMDGCN__
+using WarpMask = unsigned long long;
+__device__ __forceinline__ int warp_popcount(WarpMask mask) { return __popcll(mask); }
+#else
+using WarpMask = unsigned;
+__device__ __forceinline__ int warp_popcount(WarpMask mask) { return __popc(mask); }
+#endif
+constexpr WarpMask kFullWarp = ~WarpMask{0} >> (8 * sizeof(WarpMask) - WARP_SIZE);
 
 // 16-byte load unit for the compacted source buffer, so a whole source arrives in one
 // LDS.128 instead of SPATIAL_DIM + KERNEL_INPUT_DIM separate scalar loads.
@@ -105,12 +114,12 @@ struct alignas(16) CullVec {
 // lower-numbered box, which also adds each pair's reaction onto the other box's sources.
 // Summing a broadcast source's reaction across the warp costs about as much as evaluating
 // the pair twice, so instead each lane carries a different source: a warp stages its cull
-// survivors from every such box, 32 at a time, and lane l pairs its target with source
-// (l + k) % 32 at step k, handing that source's running reaction one lane down per step.
+// survivors from every such box, one per lane. Lane l pairs its target with source
+// (l + k) % WARP_SIZE at step k, handing that source's running reaction one lane down per step.
 // Only for single-charge, normal-free kernels, whose reaction is the pair's own output
 // with the gradient negated.
 //
-// The rotation, and pairing a warp's targets with 32 gathered nearby sources, follow
+// The rotation, and pairing a warp's targets with a warp of nearby sources, follow
 // OpenMM's GPU nonbonded kernel: P. Eastman and V. S. Pande, "Efficient nonbonded
 // interactions for molecular dynamics on a graphics processing unit", J. Comput. Chem.
 // 31(6):1268-1272 (2010), doi:10.1002/jcc.21413.
@@ -129,9 +138,8 @@ __device__ __forceinline__ void n3l_add(Real *dst, const Real (&v)[N]) {
         atomicAdd(dst + k, v[k]);
 }
 
-// One batch over the n <= 32 survivors staged in slots [0, n). They are duplicated into
-// [32, 64) so step k reads slot lane + k at a fixed offset; after 32 steps each lane holds
-// the total reaction on the source in its own slot.
+// Duplicate the padded batch at offset WARP_SIZE so step k reads slot lane + k.
+// After a full rotation each lane holds the total reaction on the source in its own slot.
 template <int VPS_PAD, typename E>
 __device__ __forceinline__ void n3l_batch(const E &evaluator, Real *stg, const long *stg_out, int n,
                                           const Real (&xt)[E::SPATIAL_DIM], Real qt, Real (&vt)[E::KERNEL_OUTPUT_DIM],
@@ -139,7 +147,7 @@ __device__ __forceinline__ void n3l_batch(const E &evaluator, Real *stg, const l
     constexpr int SD = E::SPATIAL_DIM;
     constexpr int KOD = E::KERNEL_OUTPUT_DIM;
     constexpr int VEC_N = 16 / sizeof(Real);
-    const int lane = threadIdx.x & 31;
+    const int lane = threadIdx.x % WARP_SIZE;
 
     alignas(16) Real d[VPS_PAD];
     if (lane < n) {
@@ -158,15 +166,15 @@ __device__ __forceinline__ void n3l_batch(const E &evaluator, Real *stg, const l
     for (int v = 0; v < VPS_PAD / VEC_N; ++v) {
         *reinterpret_cast<CullVec *>(stg + lane * VPS_PAD + v * VEC_N) =
             *reinterpret_cast<const CullVec *>(&d[v * VEC_N]);
-        *reinterpret_cast<CullVec *>(stg + (lane + 32) * VPS_PAD + v * VEC_N) =
+        *reinterpret_cast<CullVec *>(stg + (lane + WARP_SIZE) * VPS_PAD + v * VEC_N) =
             *reinterpret_cast<const CullVec *>(&d[v * VEC_N]);
     }
     __syncwarp();
 
     Real j[KOD] = {};
-    const int next = (lane + 1) & 31;
+    const int next = (lane + 1) % WARP_SIZE;
 #pragma unroll EVAL_UNROLL
-    for (int k = 0; k < 32; ++k) {
+    for (int k = 0; k < WARP_SIZE; ++k) {
         alignas(16) Real s[VPS_PAD];
 #pragma unroll
         for (int v = 0; v < VPS_PAD / VEC_N; ++v)
@@ -203,11 +211,16 @@ template <typename Eval, int TILE, int TARGETS, int PREFILTER, int CULL_TILE>
 __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> a) {
     static_assert(TARGETS > 0, "TARGETS_PER_THREAD must be positive");
     static_assert(TARGETS <= 4, "TARGETS_PER_THREAD must be at most 4");
-    static_assert(CULL_TILE > 0 && CULL_TILE <= 32 && (32 % CULL_TILE) == 0,
+    static_assert(BLOCK_SIZE % (WARP_SIZE * BOXES_PER_BLOCK) == 0, "Each box needs whole warps");
+    static_assert(CULL_TILE > 0 && WARP_SIZE % CULL_TILE == 0,
                   "CULL_TILE must be a power-of-two divisor of the warp size");
 
     // Cull groups per warp. NSG == 1 is the warp-wide tile.
-    constexpr int NSG = 32 / CULL_TILE;
+    constexpr int NSG = WARP_SIZE / CULL_TILE;
+    const int lane = threadIdx.x % WARP_SIZE;
+    const int warp = threadIdx.x / WARP_SIZE;
+    const int cull_group = lane / CULL_TILE;
+    const WarpMask lanes_before = (WarpMask{1} << lane) - 1;
 
     constexpr int SPATIAL_DIM = Eval::SPATIAL_DIM;
     constexpr int KERNEL_INPUT_DIM = Eval::KERNEL_INPUT_DIM;
@@ -239,16 +252,16 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
     [[maybe_unused]] long *n3l_out = nullptr;
     if constexpr (PREFILTER == 3) {
         s_cull_dat = smem;
-        smem += (blockDim.x / 32) * NSG * 32 * VPS_PAD;
+        smem += blockDim.x * NSG * VPS_PAD;
         if constexpr (N3L) {
-            n3l_dat = smem + (threadIdx.x >> 5) * 64 * VPS_PAD;
-            smem += (blockDim.x / 32) * 64 * VPS_PAD;
-            n3l_out = reinterpret_cast<long *>(smem) + (threadIdx.x >> 5) * 32;
-            smem += (blockDim.x / 32) * 32 * sizeof(long) / sizeof(Real);
+            n3l_dat = smem + warp * 2 * WARP_SIZE * VPS_PAD;
+            smem += blockDim.x * 2 * VPS_PAD;
+            n3l_out = reinterpret_cast<long *>(smem) + warp * WARP_SIZE;
+            smem += blockDim.x * sizeof(long) / sizeof(Real);
         }
     } else if constexpr (PREFILTER != 0) {
         s_cull_idx = reinterpret_cast<int *>(smem);
-        smem += ((blockDim.x / 32) * NSG * 32 * sizeof(int) + sizeof(Real) - 1) / sizeof(Real);
+        smem += (blockDim.x * NSG * sizeof(int) + sizeof(Real) - 1) / sizeof(Real);
     }
 
     // With data compaction each source is read once per warp per chunk, not once per target,
@@ -281,12 +294,8 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
     Real *s_cull_box = nullptr;
     if constexpr (PREFILTER != 0) {
         s_cull_box = smem;
-        smem += (blockDim.x / 32) * TARGETS * NSG * 2 * SPATIAL_DIM;
+        smem += (blockDim.x / WARP_SIZE) * TARGETS * NSG * 2 * SPATIAL_DIM;
     }
-
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
-    const int cull_group = lane / CULL_TILE;
 
     // Each group of BLOCK_SIZE / BOXES_PER_BLOCK threads (whole warps) takes its own target box,
     // so small boxes do not idle most of a block. Only warp collectives sync, so groups never wait.
@@ -541,7 +550,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
 
                         // Chunk outer, target inner: the source payload below depends only on
                         // the chunk. The q loop is unrolled so xt/vt stay register-indexed.
-                        for (int chunk = 0; chunk < tile_count; chunk += 32) {
+                        for (int chunk = 0; chunk < tile_count; chunk += WARP_SIZE) {
                             const int s = chunk + lane;
                             const bool in_tile = s < tile_count;
 
@@ -600,8 +609,8 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                         }
                                     }
                                     const bool keep = in_tile && (d2 < d2cull);
-                                    const unsigned m = __ballot_sync(kFullWarp, keep);
-                                    const int slot = n_pend + __popc(m & ((1u << lane) - 1));
+                                    const WarpMask m = __ballot_sync(kFullWarp, keep);
+                                    const int slot = n_pend + warp_popcount(m & lanes_before);
                                     const auto stage = [&](int sl) {
 #pragma unroll
                                         for (int v = 0; v < VPS_PAD / VEC_N; ++v)
@@ -609,16 +618,16 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                                 *reinterpret_cast<const CullVec *>(&cull_src[v * VEC_N]);
                                         n3l_out[sl] = a.pot_offsets[src_box] + long(s) * KERNEL_OUTPUT_DIM;
                                     };
-                                    if (keep && slot < 32)
+                                    if (keep && slot < WARP_SIZE)
                                         stage(slot);
-                                    n_pend += __popc(m);
+                                    n_pend += warp_popcount(m);
                                     __syncwarp();
-                                    if (n_pend >= 32) {
-                                        n3l_batch<VPS_PAD>(evaluator, n3l_dat, n3l_out, 32, xt[0], qt, vt[0],
-                                                           a.pot_flat);
-                                        if (keep && slot >= 32)
-                                            stage(slot - 32);
-                                        n_pend -= 32;
+                                    if (n_pend >= WARP_SIZE) {
+                                        n3l_batch<VPS_PAD>(evaluator, n3l_dat, n3l_out, WARP_SIZE, xt[0], qt,
+                                                           vt[0], a.pot_flat);
+                                        if (keep && slot >= WARP_SIZE)
+                                            stage(slot - WARP_SIZE);
+                                        n_pend -= WARP_SIZE;
                                         __syncwarp();
                                     }
                                     continue;
@@ -629,7 +638,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                             for (int q = 0; q < TARGETS; ++q) {
                                 // One ballot per cull group: the whole warp tests its own
                                 // source against group g's box, so every group gets its own
-                                // survivor list built 32 sources at a time.
+                                // survivor list built one warp at a time.
                                 int my_count = 0;
                                 int work_count = 0;
 #pragma unroll
@@ -647,24 +656,25 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                     }
 
                                     const bool keep = in_tile && (d2 < d2cull);
-                                    const unsigned m = __ballot_sync(kFullWarp, keep);
+                                    const WarpMask m = __ballot_sync(kFullWarp, keep);
                                     if (keep) {
-                                        const int rank = __popc(m & ((1u << lane) - 1));
+                                        const int rank = warp_popcount(m & lanes_before);
+                                        const int slot = (warp * NSG + g) * WARP_SIZE + rank;
                                         if constexpr (PREFILTER == 3) {
                                             // Compact the source DATA, not its index, so the
                                             // evaluation loop addresses off its own counter
                                             // instead of chasing a shared index -- that is a
                                             // dependent LDS -> LDS chain the unroll cannot hide.
-                                            Real *dst = s_cull_dat + ((warp * NSG + g) * 32 + rank) * VPS_PAD;
+                                            Real *dst = s_cull_dat + slot * VPS_PAD;
 #pragma unroll
                                             for (int v = 0; v < VPS_PAD / VEC_N; ++v)
                                                 *reinterpret_cast<CullVec *>(dst + v * VEC_N) =
                                                     *reinterpret_cast<const CullVec *>(&cull_src[v * VEC_N]);
                                         } else {
-                                            s_cull_idx[(warp * NSG + g) * 32 + rank] = s;
+                                            s_cull_idx[slot] = s;
                                         }
                                     }
-                                    const int count = __popc(m);
+                                    const int count = warp_popcount(m);
                                     if (g == cull_group) {
                                         my_count = count;
                                     }
@@ -675,9 +685,9 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                         // and the only thing comparable across CULL_TILE.
                                         if (count > work_count)
                                             work_count = count;
-                                        const unsigned m_in = __ballot_sync(kFullWarp, in_tile);
+                                        const WarpMask m_in = __ballot_sync(kFullWarp, in_tile);
                                         if (lane == 0) {
-                                            atomicAdd(&a.cull_stats[0], (unsigned long long)__popc(m_in));
+                                            atomicAdd(&a.cull_stats[0], (unsigned long long)warp_popcount(m_in));
                                             atomicAdd(&a.cull_stats[1], (unsigned long long)count);
                                         }
                                     }
@@ -694,7 +704,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                 // branch already skips for free), and per lane-pair (the floor
                                 // any granularity could ever reach).
                                 if constexpr (PREFILTER_STATS) {
-                                    for (int j = 0; j < 32; ++j) {
+                                    for (int j = 0; j < WARP_SIZE; ++j) {
                                         const int ss = chunk + j;
                                         bool hit = false;
                                         if (ss < tile_count && active_target[q]) {
@@ -710,20 +720,19 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                             }
                                             hit = (d2 > a.thresh2) && (d2 < d2max);
                                         }
-                                        const unsigned m_hit = __ballot_sync(kFullWarp, hit);
+                                        const WarpMask m_hit = __ballot_sync(kFullWarp, hit);
                                         if (lane == 0 && ss < tile_count) {
                                             // Per group, so this is directly comparable to
                                             // cull_stats[1] at any CULL_TILE.
+                                            constexpr WarpMask group_mask = kFullWarp >> (WARP_SIZE - CULL_TILE);
                                             int needed_groups = 0;
 #pragma unroll
                                             for (int g = 0; g < NSG; ++g) {
-                                                const unsigned gmask =
-                                                    (CULL_TILE == 32) ? kFullWarp
-                                                                      : (((1u << CULL_TILE) - 1u) << (g * CULL_TILE));
+                                                const WarpMask gmask = group_mask << (g * CULL_TILE);
                                                 needed_groups += (m_hit & gmask) != 0u;
                                             }
                                             atomicAdd(&a.cull_stats[2], (unsigned long long)needed_groups);
-                                            atomicAdd(&a.cull_stats[3], (unsigned long long)__popc(m_hit));
+                                            atomicAdd(&a.cull_stats[3], (unsigned long long)warp_popcount(m_hit));
                                             if (m_hit != 0u)
                                                 atomicAdd(&a.cull_stats[4], 1ull);
                                         }
@@ -738,10 +747,10 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                         Real xs[SPATIAL_DIM];
                                         Real vs[KERNEL_INPUT_DIM];
                                         [[maybe_unused]] Real ns[NORMAL_DIM > 0 ? NORMAL_DIM : 1];
+                                        const int slot = (warp * NSG + cull_group) * WARP_SIZE + j;
 
                                         if constexpr (PREFILTER == 3) {
-                                            const Real *sp =
-                                                s_cull_dat + ((warp * NSG + cull_group) * 32 + j) * VPS_PAD;
+                                            const Real *sp = s_cull_dat + slot * VPS_PAD;
                                             // Register copy of the shared survivor: aligned, so
                                             // a 3D scalar kernel gets one LDS.128.
                                             alignas(16) Real cull_dat[VPS_PAD];
@@ -761,7 +770,7 @@ __device__ __forceinline__ void DirectByBoxBody(dmk::gpu::DirectByBoxArgs<Real> 
                                                     ns[k] = cull_dat[SPATIAL_DIM + KERNEL_INPUT_DIM + k];
                                             }
                                         } else {
-                                            const int ss = s_cull_idx[(warp * NSG + cull_group) * 32 + j];
+                                            const int ss = s_cull_idx[slot];
 #pragma unroll
                                             for (int k = 0; k < SPATIAL_DIM; ++k)
                                                 xs[k] = s_r_src[ss * SPATIAL_DIM + k];

@@ -168,7 +168,7 @@ if (DMK_GPU_OFFLOAD)
   target_include_directories(dmk_jit_kernel PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 
   if (DMK_BUILD_TESTS)
-    add_executable(test_jit_compiler test/test_jit_compiler.cpp src/cuda/jit/jit_cache.cpp)
+    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp src/cuda/jit/jit_cache.cpp)
     target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler dmk_jit_kernel doctest::doctest)
     target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
     add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)

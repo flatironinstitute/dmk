@@ -15,9 +15,15 @@
 // the bare instruction: identical bits for any normal input, five instructions down to one.
 // fp64 keeps the library call, since rsqrt.approx.f64 only carries fp32-level accuracy.
 __device__ __forceinline__ float dmk_rsqrt(float x) {
+#ifdef __CUDA_ARCH__
     float y;
     asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
     return y;
+#elif defined(__AMDGCN__)
+    return __builtin_amdgcn_rsqf(x); // same reasoning as above for AMD
+#else
+    return rsqrt(x);
+#endif
 }
 
 __device__ __forceinline__ double dmk_rsqrt(double x) { return rsqrt(x); }
