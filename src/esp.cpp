@@ -1182,7 +1182,7 @@ std::vector<double> EspPlan<Real>::precompute_scaling_coefficients() {
     return scaling_coefficients_from_phi_hat<DIM>(phi_hat_1d);
 }
 
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
 // cuFINUFFT's GPU spreader only implements the ES (exponential-of-semicircle) kernel, so the GPU
 // scaling coefficients deconvolve by the ES FT instead of the PSWF. The splitting kernel is
 // untouched -- it and the spreading kernel are independent factors, so the hybrid is valid.
@@ -1257,7 +1257,7 @@ std::vector<double> EspPlan<Real>::precompute_scaling_coefficients_es(double tol
     }
     return scaling_coefficients_from_phi_hat<DIM>(phi_hat_1d);
 }
-#endif // DMK_GPU_OFFLOAD
+#endif // DMK_GPU_ESP
 
 // Long-range contribution via FINUFFT spreading/interpolation. DIM=3 is exercised by every existing
 // test/caller; DIM=2 is unverified scaffolding -- short_range throws for DIM=2 before esp_eval ever
@@ -1817,7 +1817,7 @@ DMK_ESP_ONE_STEP_INST(float);
 DMK_ESP_ONE_STEP_INST(double);
 #undef DMK_ESP_ONE_STEP_INST
 
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
 template <typename Real>
 GpuState *esp_create_gpu_plan(EspPlan<Real> *plan, GpuSrStrategy strategy, GpuSortMode sort_mode) {
     if (plan->n_dim != 3)
@@ -1857,7 +1857,7 @@ void esp_destroy_gpu_plan(GpuState *gpu) { gpu_destroy_state(gpu); }
 
 template GpuState *esp_create_gpu_plan<float>(EspPlan<float> *, GpuSrStrategy, GpuSortMode);
 template GpuState *esp_create_gpu_plan<double>(EspPlan<double> *, GpuSrStrategy, GpuSortMode);
-#endif // DMK_GPU_OFFLOAD
+#endif // DMK_GPU_ESP
 
 template struct EspPlan<float>;
 template struct EspPlan<double>;

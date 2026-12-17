@@ -1,7 +1,7 @@
 #pragma once
 // Internal header shared between esp.cpp and the ESP GPU launchers in src/gpu/esp/.
 // Must not pull in SCTL or any x86-intrinsic header.
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
 
 #include <dmk.h>       // dmk_ikernel, dmk_eval_type
 #include <dmk/esp.hpp> // GpuSrStrategy
@@ -41,4 +41,4 @@ void gpu_destroy_state(GpuState *gpu);
 
 } // namespace dmk
 
-#endif // DMK_GPU_OFFLOAD
+#endif // DMK_GPU_ESP

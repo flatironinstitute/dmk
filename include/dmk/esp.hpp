@@ -167,7 +167,7 @@ struct EspPlan {
     std::vector<double> scaling_coefficients_from_phi_hat(const std::vector<double> &phi_hat_1d);
     template <int DIM>
     std::vector<double> precompute_scaling_coefficients();
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
     // ES spreading kernel instead of the PSWF. tol/gpu_upsampfac must be the pair cuFINUFFT was
     // planned with, or the deconvolution divides by the wrong kernel.
     template <int DIM>
@@ -204,7 +204,7 @@ enum class GpuSrStrategy : int { Dense = 0, PruneTile = 1, PruneSource = 2 };
 // CPU's sort_cell_bins / sort_cell_morton.
 enum class GpuSortMode : int { Bins = 0, Morton = 1 };
 
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
 // Owns all CUDA resources; create alongside an EspPlan and destroy when done. The plan's Real is
 // the one precision this GpuState exists for, and every esp_eval_gpu* call must match it. 3D only;
 // see esp_create_gpu_plan for the supported kernels.

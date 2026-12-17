@@ -386,6 +386,15 @@ TEST_CASE_GENERIC("[ESP] C API argument validation", 1) {
         CHECK(pdmk_esp(nullptr, bad, N, R_SRC, CHARGES, nullptr, pot_src.data()) == DMK_ERR_INVALID_ARGUMENT);
     }
 
+#ifndef DMK_GPU_ESP
+    SUBCASE("GPU ESP is rejected when unavailable") {
+        pdmk_esp_params bad = base;
+        bad.eval_path = DMK_EVAL_PATH_GPU;
+        CHECK(pdmk_esp_plan_create(nullptr, bad) == nullptr);
+        CHECK(pdmk_esp(nullptr, bad, N, R_SRC, CHARGES, nullptr, pot_src.data()) == DMK_ERR_INVALID_ARGUMENT);
+    }
+#endif
+
     SUBCASE("eps outside [1e-12, 1e-2] is rejected") {
         for (const double eps : {1e-1, 1e-13}) {
             pdmk_esp_params bad = base;

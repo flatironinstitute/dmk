@@ -73,7 +73,7 @@ struct ProfilePass {
     ProfilePass(const char *name, gpuStream_t stream) : range_(name), stream_(stream) {}
     ~ProfilePass() {
         if (profile_sync() && stream_)
-            gpuStreamSynchronize(stream_);
+            helpers::warn_on_gpu_error(gpuStreamSynchronize(stream_), "gpuStreamSynchronize");
     }
 
     profiling::Range range_;

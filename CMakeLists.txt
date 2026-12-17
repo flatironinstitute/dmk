@@ -49,7 +49,7 @@ option(DMK_HAVE_MPI "Use MPI for parallelism" ON)
 
 option(DMK_HAVE_OPENMP "Use OpenMP for parallelism" ON)
 option(DMK_USE_JIT "Use JIT compilation where supported (requires LLVM)" OFF)
-option(DMK_GPU_OFFLOAD "Enable GPU offloading (HIP currently builds the JIT compiler and kernel launcher)" OFF)
+option(DMK_GPU_OFFLOAD "Enable GPU offloading" OFF)
 set(DMK_GPU_BACKEND "CUDA" CACHE STRING "GPU backend")
 set_property(CACHE DMK_GPU_BACKEND PROPERTY STRINGS CUDA HIP)
 if (DMK_GPU_OFFLOAD AND NOT DMK_GPU_BACKEND MATCHES "^(CUDA|HIP)$")
@@ -110,6 +110,8 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(extern/spdlog EXCLUDE_FROM_ALL)
 add_subdirectory(extern/doctest EXCLUDE_FROM_ALL)
 
+set(DMK_GPU_TARGET "")
+set(DMK_GPU_ESP OFF)
 if (DMK_GPU_OFFLOAD)
   set(DMK_JIT_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
   # Root that embedded JIT source keys are relative to; feeds both the embed script and
@@ -125,6 +127,12 @@ if (DMK_GPU_OFFLOAD)
     "${PROJECT_SOURCE_DIR}/src/gpu/*/jit_sources/*.cu")
   file(GLOB DMK_JIT_HEADER_FILES CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/include/dmk/gpu/*_kernelargs.hpp")
+  if (DMK_GPU_BACKEND STREQUAL "CUDA")
+    set(DMK_GPU_ESP ON)
+  else()
+    list(FILTER DMK_JIT_CU_SOURCES EXCLUDE REGEX "/esp/jit_sources/")
+    list(FILTER DMK_JIT_HEADER_FILES EXCLUDE REGEX "/esp_[^/]*_kernelargs[.]hpp$")
+  endif()
   # Device-only headers a JIT source may include that are not kernel-arg structs.
   list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/gpu/bessel_device.hpp")
   list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/gpu/poly_evaluators_device.hpp")
@@ -172,47 +180,83 @@ if (DMK_GPU_OFFLOAD)
     src/gpu/jit/jit_cache.cpp
   )
 
-  if (DMK_BUILD_TESTS)
-    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp ${DMK_JIT_RUNTIME_SOURCES})
-    target_include_directories(test_jit_compiler PRIVATE ${DMK_INCLUDES})
-    target_link_libraries(test_jit_compiler PRIVATE
-      dmk_jit_compiler dmk_jit_kernel doctest::doctest spdlog::spdlog_header_only)
-    target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
-    add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
-  endif()
-
-  # The solver still depends on CUDA.
+  # Shared by the host solver, device sources and standalone JIT tests.
+  add_library(dmk_gpu_backend INTERFACE)
+  target_include_directories(dmk_gpu_backend INTERFACE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_definitions(dmk_gpu_backend INTERFACE DMK_GPU_OFFLOAD)
   if (DMK_GPU_BACKEND STREQUAL "HIP")
-    message(STATUS "HIP backend: building the JIT compiler and kernel launcher only")
     set(HIP_PLATFORM amd)
-    find_package(hip CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
-    find_package(hiprtc CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
-    target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_hiprtc.cpp src/logger.cpp)
-    target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
-    target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
-    if (DMK_BUILD_TESTS)
-      target_compile_options(test_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+    set(CMAKE_HIP_PLATFORM amd)
+    # HIP Clang can otherwise select the system libstdc++ even when a newer GCC
+    # is loaded. Match the host compiler before CMake probes HIP's link paths.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT DEFINED CMAKE_HIP_FLAGS
+        AND NOT "$ENV{HIPFLAGS} ${CMAKE_HIP_FLAGS_INIT}" MATCHES "--gcc-")
+      execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-libgcc-file-name
+        OUTPUT_VARIABLE dmk_libgcc OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+      get_filename_component(dmk_gcc_dir "${dmk_libgcc}" DIRECTORY)
+      string(APPEND CMAKE_HIP_FLAGS_INIT " --gcc-install-dir=${dmk_gcc_dir}")
     endif()
-
+    enable_language(HIP)
+    set(CMAKE_HIP_STANDARD 20)
+    set(CMAKE_HIP_STANDARD_REQUIRED ON)
+    set(CMAKE_HIP_EXTENSIONS OFF)
+    # Share the ROCm prefixes with nested lookups, including rocThrust's find_dependency(rocprim).
+    list(APPEND CMAKE_PREFIX_PATH $ENV{ROCM_PATH} ${CMAKE_HIP_COMPILER_ROCM_ROOT} /opt/rocm)
+    find_package(hip CONFIG REQUIRED)
+    find_package(hiprtc CONFIG REQUIRED)
+    find_package(rocthrust CONFIG REQUIRED)
+    find_package(hipcub CONFIG REQUIRED)
+    set(DMK_GPU_TARGET hip::host)
+    set(DMK_GPU_JIT_TARGETS hiprtc::hiprtc)
+    target_compile_definitions(dmk_gpu_backend INTERFACE DMK_GPU_BACKEND_HIP)
+    target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_hiprtc.cpp)
+    target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
     target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_hip.cpp src/gpu/launchers_hip.cpp)
-    target_compile_definitions(dmk_jit_kernel PUBLIC DMK_GPU_BACKEND_HIP)
-    target_link_libraries(dmk_jit_kernel PUBLIC hip::host)
 
     # ROCTx is optional and packaged separately from the HIP runtime.
-    find_path(DMK_ROCTX_INCLUDE_DIR rocprofiler-sdk-roctx/roctx.h HINTS ENV ROCM_PATH /opt/rocm PATH_SUFFIXES include)
-    find_library(DMK_ROCTX_LIBRARY rocprofiler-sdk-roctx HINTS ENV ROCM_PATH /opt/rocm PATH_SUFFIXES lib lib64)
+    find_path(DMK_ROCTX_INCLUDE_DIR rocprofiler-sdk-roctx/roctx.h)
+    find_library(DMK_ROCTX_LIBRARY rocprofiler-sdk-roctx PATH_SUFFIXES lib64)
     if (DMK_ROCTX_INCLUDE_DIR AND DMK_ROCTX_LIBRARY)
-      target_compile_definitions(dmk_jit_kernel PUBLIC DMK_HAVE_ROCTX)
-      target_include_directories(dmk_jit_kernel PUBLIC ${DMK_ROCTX_INCLUDE_DIR})
-      target_link_libraries(dmk_jit_kernel PUBLIC ${DMK_ROCTX_LIBRARY})
+      target_compile_definitions(dmk_gpu_backend INTERFACE DMK_HAVE_ROCTX)
+      target_include_directories(dmk_gpu_backend INTERFACE ${DMK_ROCTX_INCLUDE_DIR})
+      list(APPEND DMK_GPU_TARGET ${DMK_ROCTX_LIBRARY})
     endif()
-    return()
+
+    if (DMK_HAVE_OPENMP)
+      get_filename_component(DMK_HIP_BIN_DIR "${CMAKE_HIP_COMPILER}" DIRECTORY)
+      find_library(OpenMP_omp_LIBRARY NAMES omp HINTS "${DMK_HIP_BIN_DIR}/../lib"
+        "${CMAKE_HIP_COMPILER_ROCM_ROOT}/llvm/lib" REQUIRED)
+      set(OpenMP_C_LIB_NAMES omp)
+      set(OpenMP_CXX_LIB_NAMES omp)
+    endif()
+  else()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 20)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_EXTENSIONS OFF)
+    find_package(CUDAToolkit REQUIRED)
+    set(DMK_GPU_TARGET CUDA::cudart)
+    set(DMK_GPU_JIT_TARGETS CUDA::cuda_driver CUDA::nvrtc)
+    target_compile_definitions(dmk_gpu_backend INTERFACE DMK_GPU_ESP)
+    target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_nvrtc.cpp)
+    target_link_libraries(dmk_jit_compiler PUBLIC CUDA::nvrtc)
+    target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_cuda.cpp src/gpu/launchers_cuda.cpp)
+    target_link_libraries(dmk_jit_kernel PUBLIC CUDA::cuda_driver)
+
+    # CUDA::nvtx3 exists even when the headers do not, and some SDK packages (Yggdrasil's) omit them.
+    find_path(DMK_NVTX3_INCLUDE_DIR nvtx3/nvToolsExt.h PATHS ${CUDAToolkit_INCLUDE_DIRS} NO_DEFAULT_PATH)
+    if (DMK_NVTX3_INCLUDE_DIR)
+      list(APPEND DMK_GPU_TARGET CUDA::nvtx3)
+      target_compile_definitions(dmk_gpu_backend INTERFACE DMK_HAVE_NVTX)
+    endif()
   endif()
+  target_link_libraries(dmk_gpu_backend INTERFACE ${DMK_GPU_TARGET})
+  target_link_libraries(dmk_jit_kernel PUBLIC dmk_gpu_backend)
 endif()
 
 set(DMK_OPENMP_TARGET "")
 if (DMK_HAVE_OPENMP)
-  find_package(OpenMP REQUIRED)
+  find_package(OpenMP REQUIRED COMPONENTS C CXX)
   set(DMK_OPENMP_TARGET OpenMP::OpenMP_CXX)
   list(APPEND DMK_CXX_FLAGS "-DDMK_HAVE_OPENMP")
   set(OpenMPSupport ON CACHE BOOL "" FORCE) # extern/nda's own option name
@@ -232,34 +276,19 @@ else()
   set(MPISupport OFF CACHE BOOL "" FORCE)
 endif()
 
-set(DMK_GPU_TARGET "")
 if (DMK_GPU_OFFLOAD)
-  enable_language(CUDA)
-  set(CMAKE_CUDA_STANDARD 20)
-  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-  set(CMAKE_CUDA_EXTENSIONS OFF)
-  find_package(CUDAToolkit REQUIRED)
-  set(DMK_GPU_TARGET CUDA::cudart)
-  set(DMK_CUDA_JIT_TARGETS CUDA::cuda_driver CUDA::nvrtc)
-  # CUDA::nvtx3 exists even when the headers do not, and some SDK packages (Yggdrasil's) omit them
-  find_path(DMK_NVTX3_INCLUDE_DIR nvtx3/nvToolsExt.h PATHS ${CUDAToolkit_INCLUDE_DIRS} NO_DEFAULT_PATH)
-  if (DMK_NVTX3_INCLUDE_DIR)
-    list(APPEND DMK_GPU_TARGET CUDA::nvtx3)
-    list(APPEND DMK_CXX_FLAGS "-DDMK_HAVE_NVTX")
-  endif()
-  list(APPEND DMK_CXX_FLAGS "-DDMK_GPU_OFFLOAD")
-  target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_nvrtc.cpp)
-  target_link_libraries(dmk_jit_compiler PUBLIC CUDA::nvrtc PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
+  target_link_libraries(dmk_jit_compiler PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
   target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
 
-  target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_cuda.cpp src/gpu/launchers_cuda.cpp)
-  target_link_libraries(dmk_jit_kernel PUBLIC CUDA::cuda_driver CUDA::cudart)
-
   if (DMK_BUILD_TESTS)
-    # The CUDA solver normally supplies the logger. Keep this test independent of the solver.
-    target_sources(test_jit_compiler PRIVATE src/logger.cpp)
-    target_link_libraries(test_jit_compiler PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
+    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp
+      src/logger.cpp ${DMK_JIT_RUNTIME_SOURCES})
+    target_include_directories(test_jit_compiler PRIVATE ${DMK_INCLUDES})
+    target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler dmk_jit_kernel
+      doctest::doctest spdlog::spdlog_header_only ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
     target_compile_options(test_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
+    target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
+    add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
   endif()
 endif()
 
@@ -280,8 +309,8 @@ include(FetchContent)
 set(FINUFFT_USE_DUCC0 ON CACHE BOOL "" FORCE)
 set(DMK_GPU_ESP_TARGET "")
 set(DMK_GPU_ESP_INTERFACE "")
-if (DMK_GPU_OFFLOAD)
-  set(FINUFFT_USE_CUDA ON CACHE BOOL "" FORCE)
+set(FINUFFT_USE_CUDA ${DMK_GPU_ESP} CACHE BOOL "" FORCE)
+if (DMK_GPU_ESP)
   # Kept off dmk_internal: that feeds generate_aot_kernels, which must not pull cufinufft.
   set(DMK_GPU_ESP_TARGET finufft::cufinufft CUDA::cufft)
   # What a consumer of libdmk.a must name itself; cufinufft is archived in (see DMK_BUNDLE_TARGETS).
@@ -294,7 +323,7 @@ FetchContent_Declare(
   EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(finufft)
-if (DMK_GPU_OFFLOAD)
+if (DMK_GPU_ESP)
   # finufft builds cufinufft with CUDA_SEPARABLE_COMPILATION, leaving undefined
   # __cudaRegisterLinkedBinary_* stubs that only an nvlink step supplies. libdmk links as CXX and
   # libdmk.a is a plain archive, so neither would run it -- resolve them into cufinufft's own archive.
@@ -352,8 +381,7 @@ set(DMK_AOT_SRC src/aot_evaluator.cpp ${DMK_AOT_KERNEL_SRC})
 add_library(dmk_internal INTERFACE)
 target_include_directories(dmk_internal INTERFACE ${DMK_INCLUDES})
 target_compile_options(dmk_internal INTERFACE "${DMK_CXX_FLAGS}")
-target_link_libraries(dmk_internal INTERFACE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET} ${DMK_GPU_TARGET}
-  ${DMK_CUDA_JIT_TARGETS} ${DMK_ESP_TARGET}
+target_link_libraries(dmk_internal INTERFACE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET} ${DMK_ESP_TARGET}
   nda::nda_c spdlog::spdlog_header_only doctest::doctest BLAS::BLAS polyfit::polyfit
 )
 if (DMK_USE_JIT)
@@ -371,62 +399,53 @@ target_link_libraries(DMKOBJS_AOT PUBLIC DMKOBJS_BOOTSTRAP)
 add_library(dmk_bootstrap STATIC)
 target_link_libraries(dmk_bootstrap PUBLIC DMKOBJS_BOOTSTRAP)
 
-if (DMK_GPU_OFFLOAD)
-  # The shared GPU helpers include <gpu/runtime.hpp>.
-  target_include_directories(dmk_internal INTERFACE ${PROJECT_SOURCE_DIR}/src)
-  add_library(DMKOBJS_CUDA OBJECT
-              src/gpu/esp/esp_gpu.cpp
-              src/gpu/esp/short_range.cpp
-              src/gpu/esp/support.cpp
-              src/gpu/esp/sort.cu
-              src/gpu/pt/state.cpp
-              src/gpu/pt/tree.cpp
-              src/gpu/pt/direct.cpp
-              src/gpu/pt/upward.cpp
-              src/gpu/pt/tensorprod.cpp
-              src/gpu/pt/form_outgoing.cpp
-              src/gpu/pt/downward.cpp
-              src/gpu/pt/eval_targets.cpp
-              src/gpu/pt/self_correction.cpp
-              src/gpu/pt/proxy2pw.cpp
-              src/gpu/pt/pw2proxy.cpp
-              src/gpu/pt/launchers.cpp
-              src/gpu/direct/direct_freespace.cpp
-              src/gpu/device_tree.cu
-              src/gpu/pt/metadata.cu
-              ${DMK_JIT_RUNTIME_SOURCES}
-              )
-  # the one unit nvcc compiles; the rest is host-compiled with NVRTC-built kernels
-  set_source_files_properties(src/gpu/device_tree.cu src/gpu/pt/metadata.cu PROPERTIES LANGUAGE CUDA)
-  target_compile_options(DMKOBJS_CUDA PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
-    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>
-    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Debug,RelWithDebInfo>>:-lineinfo>)
-  set_target_properties(DMKOBJS_CUDA PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  target_include_directories(DMKOBJS_CUDA PUBLIC
-    ${DMK_INCLUDES}
-  )
-
-  target_include_directories(DMKOBJS_CUDA PRIVATE
-    ${PROJECT_SOURCE_DIR}/src
-  )
-
-  target_link_libraries(DMKOBJS_CUDA PUBLIC
-    ${DMK_GPU_TARGET}
-    ${DMK_GPU_ESP_TARGET}
-    ${DMK_CUDA_JIT_TARGETS}
-    ${DMK_OPENMP_TARGET}
-    ${DMK_MPI_TARGET}
-    nda::nda_c
-    spdlog::spdlog_header_only
-    PRIVATE dmk_jit_kernel
-  )
-  target_compile_options(DMKOBJS_CUDA PUBLIC "${DMK_CXX_FLAGS}")
-endif()
-
 set(DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_BOOTSTRAP> $<TARGET_OBJECTS:DMKOBJS_AOT>)
 if (DMK_GPU_OFFLOAD)
-  list(APPEND DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_CUDA>
+  target_link_libraries(dmk_internal INTERFACE dmk_gpu_backend ${DMK_GPU_JIT_TARGETS})
+
+  # Keep rocThrust and hipCUB's hip::device flags off the host C++ sources.
+  set(DMK_DEVICE_SOURCES src/gpu/device_tree.cu src/gpu/pt/metadata.cu)
+  set_source_files_properties(${DMK_DEVICE_SOURCES} PROPERTIES LANGUAGE ${DMK_GPU_BACKEND})
+  add_library(DMKOBJS_GPU_DEVICE OBJECT ${DMK_DEVICE_SOURCES})
+  target_include_directories(DMKOBJS_GPU_DEVICE PRIVATE ${DMK_INCLUDES})
+  target_compile_options(DMKOBJS_GPU_DEVICE PRIVATE ${DMK_CXX_FLAGS})
+  target_link_libraries(DMKOBJS_GPU_DEVICE PRIVATE dmk_gpu_backend ${DMK_MPI_TARGET})
+  if (DMK_GPU_BACKEND STREQUAL "HIP")
+    target_link_libraries(DMKOBJS_GPU_DEVICE PRIVATE roc::rocthrust hip::hipcub)
+    if (DMK_HAVE_OPENMP)
+      target_compile_options(DMKOBJS_GPU_DEVICE PRIVATE -fopenmp)
+    endif()
+  else()
+    target_compile_options(DMKOBJS_GPU_DEVICE PRIVATE --expt-relaxed-constexpr
+      $<$<BOOL:${DMK_HAVE_OPENMP}>:-Xcompiler=-fopenmp>
+      $<$<CONFIG:Debug,RelWithDebInfo>:-lineinfo>)
+  endif()
+
+  add_library(DMKOBJS_GPU OBJECT
+    src/gpu/pt/state.cpp
+    src/gpu/pt/tree.cpp
+    src/gpu/pt/direct.cpp
+    src/gpu/pt/upward.cpp
+    src/gpu/pt/tensorprod.cpp
+    src/gpu/pt/form_outgoing.cpp
+    src/gpu/pt/downward.cpp
+    src/gpu/pt/eval_targets.cpp
+    src/gpu/pt/self_correction.cpp
+    src/gpu/pt/proxy2pw.cpp
+    src/gpu/pt/pw2proxy.cpp
+    src/gpu/pt/launchers.cpp
+    src/gpu/direct/direct_freespace.cpp
+    ${DMK_JIT_RUNTIME_SOURCES}
+  )
+  target_link_libraries(DMKOBJS_GPU PRIVATE dmk_internal)
+  if (DMK_GPU_ESP)
+    target_sources(DMKOBJS_GPU_DEVICE PRIVATE src/gpu/esp/sort.cu)
+    target_sources(DMKOBJS_GPU PRIVATE
+      src/gpu/esp/esp_gpu.cpp src/gpu/esp/short_range.cpp src/gpu/esp/support.cpp)
+    target_link_libraries(DMKOBJS_GPU PRIVATE ${DMK_GPU_ESP_TARGET})
+  endif()
+
+  list(APPEND DMK_OBJECTS $<TARGET_OBJECTS:DMKOBJS_GPU> $<TARGET_OBJECTS:DMKOBJS_GPU_DEVICE>
     $<TARGET_OBJECTS:dmk_jit_compiler> $<TARGET_OBJECTS:dmk_jit_kernel>)
 endif()
 
@@ -451,7 +470,7 @@ set_target_properties(dmk_shared PROPERTIES OUTPUT_NAME dmk EXPORT_NAME dmk
   VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
 target_link_libraries(dmk INTERFACE ${DMK_MPI_TARGET} ${DMK_OPENMP_TARGET} ${DMK_GPU_TARGET}
-  ${DMK_CUDA_JIT_TARGETS} ${DMK_JIT_TARGET} ${DMK_GPU_ESP_INTERFACE} BLAS::BLAS)
+  ${DMK_GPU_JIT_TARGETS} ${DMK_JIT_TARGET} ${DMK_GPU_ESP_INTERFACE} BLAS::BLAS)
 target_link_libraries(dmk_shared INTERFACE ${DMK_MPI_TARGET})
 
 set(DMK_BUNDLE_TARGETS "")

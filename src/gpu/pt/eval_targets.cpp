@@ -56,7 +56,8 @@ void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int
                       {"N_ORDER", n_order},
                       {"SMEM_COEFFS", smem_coeffs},
                       {"BLOCK_SIZE", p.at("BLOCK_SIZE")},
-                      {"TARGETS_PER_THREAD", p.at("TARGETS_PER_THREAD")}};
+                      {"TARGETS_PER_THREAD", p.at("TARGETS_PER_THREAD")},
+                      {"J_UNROLL", p.at("J_UNROLL")}};
         auto kernel = cache.get_kernel_from_source(
             key, [&] { return make_stage_source("pt/eval_targets.cu", key, "", "PtEvalTargets"); });
         const std::size_t shared = smem_coeffs ? smem_bytes : 0;
@@ -78,13 +79,17 @@ void launch_eval_side(JitCache &cache, dmk::gpu::EvalTargetsArgs<Real> args, int
     }
 
     const gpuDeviceProp &prop = device_prop();
+    const auto &arch = cache.device_arch();
 
+    // Full j unrolling spills on MI300X. Keep the CUDA search at one unroll factor.
+    const auto j_unroll = arch.gpu_vendor == jit::GpuVendor::AMD ? std::vector<int>{1, 2} : std::vector<int>{n_order};
     const std::vector<TuningParameter> space{{"BLOCK_SIZE", {128, 256, 512}},
-                                             {"TARGETS_PER_THREAD", {1, 2, 3, 4, 6, 8}}};
-    const TuningParams defaults{{"BLOCK_SIZE", 256}, {"TARGETS_PER_THREAD", 1}};
+                                             {"TARGETS_PER_THREAD", {1, 2, 3, 4, 6, 8}},
+                                             {"J_UNROLL", j_unroll}};
+    const TuningParams defaults{{"BLOCK_SIZE", 256}, {"TARGETS_PER_THREAD", 1}, {"J_UNROLL", j_unroll.front()}};
     const auto constraint = [&](const TuningParams &p) {
         const int bs = p.at("BLOCK_SIZE");
-        return bs > 0 && bs <= prop.maxThreadsPerBlock && bs % 32 == 0 && p.at("TARGETS_PER_THREAD") > 0;
+        return bs > 0 && bs <= prop.maxThreadsPerBlock && bs % arch.warp_size == 0 && p.at("TARGETS_PER_THREAD") > 0;
     };
 
     autotuned_launch<Real>(tk, "PtEvalTargetsByBoxKernel", space, defaults, constraint, launch_one, nullptr, 0, stream,

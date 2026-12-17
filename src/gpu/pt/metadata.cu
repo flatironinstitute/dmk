@@ -1,5 +1,5 @@
-// The kernels behind metadata.hpp. nvcc compiles this one unit; it takes the tree's node arrays as
-// raw device pointers, so it needs nothing from SCTL but Morton and Long.
+// The kernels behind metadata.hpp take the tree's node arrays as raw device pointers and
+// only need Morton and Long from SCTL.
 //
 // Two passes, each a handful of launches: box_status turns the per-box particle counts into
 // subtree sums, leafness, the two expansion flags and the particle offsets; compute_device_metadata
@@ -10,7 +10,14 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(DMK_GPU_BACKEND_HIP)
+#include <hip/hip_runtime.h>
+#include <hipcub/block/block_scan.hpp>
+#include <thrust/system/hip/execution_policy.h>
+#else
 #include <cub/block/block_scan.cuh>
+#include <thrust/system/cuda/execution_policy.h>
+#endif
 #include "metadata.hpp"
 
 #include <gpu/runtime.hpp>
@@ -22,7 +29,6 @@
 #include <thrust/replace.h>
 #include <thrust/scan.h>
 #include <thrust/sort.h>
-#include <thrust/system/cuda/execution_policy.h>
 #include <thrust/transform_reduce.h>
 
 namespace dmk::gpu::pt {
@@ -30,8 +36,26 @@ namespace {
 
 using Attr = device_tree::NodeAttr;
 
+// Host launch sizes and device indexing must use the same compile-time warp width.
+#if defined(DMK_GPU_BACKEND_HIP)
+namespace block_backend = hipcub;
+namespace thrust_backend = thrust::hip;
+using WarpMask = unsigned long long;
+constexpr int WARP_SIZE = 64;
+static_assert(HIPCUB_DEVICE_WARP_THREADS == WARP_SIZE, "HIP metadata kernels require wave64");
+__device__ __forceinline__ int warp_popcount(WarpMask mask) { return __popcll(mask); }
+#else
+namespace block_backend = cub;
+namespace thrust_backend = thrust::cuda;
+using WarpMask = unsigned;
+constexpr int WARP_SIZE = 32;
+__device__ __forceinline__ int warp_popcount(WarpMask mask) { return __popc(mask); }
+#endif
+
+constexpr WarpMask FULL = ~WarpMask{0};
 constexpr int BLOCK = 256;
-constexpr unsigned FULL = 0xffffffffu;
+static_assert(BLOCK % WARP_SIZE == 0);
+constexpr int WARPS_PER_BLOCK = BLOCK / WARP_SIZE;
 constexpr int kMaxChildren = 8;
 constexpr long kDirectGroup = 1L << 62; ///< added to the direct sort keys so they sort ahead of the c2p keys
 
@@ -55,7 +79,7 @@ struct PoolAlloc {
     void deallocate(char *p, std::size_t) { dmk::gpu::helpers::pool_free(p); }
 };
 
-inline auto policy(PoolAlloc &alloc) { return thrust::cuda::par_nosync(alloc).on(0); }
+inline auto policy(PoolAlloc &alloc) { return thrust_backend::par_nosync(alloc).on(0); }
 
 /// A box at depth d has edge 2^-d; exact in either precision.
 template <typename Real>
@@ -388,7 +412,7 @@ __global__ void k_box_predicates(const sctl::Morton<DIM> *__restrict__ mid, cons
 /// Exclusive scan of one column of the chunk table, one block per (level, list); the column total
 /// is that level's list length.
 __global__ void k_chunk_scan(int *__restrict__ table, long n_chunks, int *__restrict__ pw_tot) {
-    using Scan = cub::BlockScan<int, BLOCK>;
+    using Scan = block_backend::BlockScan<int, BLOCK>;
     __shared__ typename Scan::TempStorage tmp;
     const int col = blockIdx.x;
     int base = 0;
@@ -486,27 +510,26 @@ __global__ void k_box_fill(const sctl::Long *__restrict__ child, const unsigned 
                            int *__restrict__ eval_flat, int *__restrict__ form_flat, int *__restrict__ zero_boxes,
                            long *__restrict__ pw_out_off) {
     constexpr int NC = n_child_slots<DIM>();
-    constexpr int WARPS = BLOCK / 32;
-    __shared__ int s_w[WARPS * kMaxLevels * 2];
-    for (int t = threadIdx.x; t < WARPS * kMaxLevels * 2; t += blockDim.x)
+    __shared__ int s_w[WARPS_PER_BLOCK * kMaxLevels * 2];
+    for (int t = threadIdx.x; t < WARPS_PER_BLOCK * kMaxLevels * 2; t += blockDim.x)
         s_w[t] = 0;
     __syncthreads();
 
     const long b = blockIdx.x * (long)blockDim.x + threadIdx.x;
     const bool valid = b < n_boxes;
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % WARP_SIZE;
+    const int warp = threadIdx.x / WARP_SIZE;
     const int lvl = valid ? levels[b] : -1;
     const bool pe = valid && pw_eval_pred(ifpwexp, src_own, trg_own, b);
     const bool pf = valid && pw_form_pred(ifpwexp, src_global, skip_root, b);
 
-    const unsigned same = __match_any_sync(FULL, lvl);
-    const unsigned be = __ballot_sync(FULL, pe);
-    const unsigned bf = __ballot_sync(FULL, pf);
-    const unsigned below = (1u << lane) - 1;
-    if (lvl >= 0 && (__ffs(same) - 1) == lane) {
-        s_w[(warp * kMaxLevels + lvl) * 2] = __popc(same & be);
-        s_w[(warp * kMaxLevels + lvl) * 2 + 1] = __popc(same & bf);
+    const WarpMask same = __match_any_sync(FULL, lvl);
+    const WarpMask be = __ballot_sync(FULL, pe);
+    const WarpMask bf = __ballot_sync(FULL, pf);
+    const WarpMask below = (WarpMask{1} << lane) - 1;
+    if (lvl >= 0 && !(same & below)) {
+        s_w[(warp * kMaxLevels + lvl) * 2] = warp_popcount(same & be);
+        s_w[(warp * kMaxLevels + lvl) * 2 + 1] = warp_popcount(same & bf);
     }
     __syncthreads();
     const JoinTables T(join, n_levels);
@@ -518,9 +541,9 @@ __global__ void k_box_fill(const sctl::Long *__restrict__ child, const unsigned 
         }
         const int *chunk = chunk_table + blockIdx.x * (kMaxLevels * 2) + lvl * 2;
         if (pe)
-            eval_flat[T.pw_eval_off[lvl] + chunk[0] + ahead_e + __popc(same & be & below)] = (int)b;
+            eval_flat[T.pw_eval_off[lvl] + chunk[0] + ahead_e + warp_popcount(same & be & below)] = (int)b;
         if (pf)
-            form_flat[T.pw_form_off[lvl] + chunk[1] + ahead_f + __popc(same & bf & below)] = (int)b;
+            form_flat[T.pw_form_off[lvl] + chunk[1] + ahead_f + warp_popcount(same & bf & below)] = (int)b;
     }
     if (!valid)
         return;
@@ -631,8 +654,9 @@ __global__ void k_list1(const sctl::Morton<DIM> *mid, const Attr *attr, const un
                         signed char *shift_out) {
     constexpr int NN = n_nbr_slots<DIM>();
     constexpr int NC = n_child_slots<DIM>();
-    const long box = (blockIdx.x * (long)blockDim.x + threadIdx.x) >> 5;
-    const int lane = threadIdx.x & 31;
+    static_assert(NN <= WARP_SIZE);
+    const long box = (long)blockIdx.x * WARPS_PER_BLOCK + threadIdx.x / WARP_SIZE;
+    const int lane = threadIdx.x % WARP_SIZE;
     if (box >= n_boxes)
         return;
     const bool active = leaf[box] && !attr[box].Ghost;
@@ -684,20 +708,20 @@ __global__ void k_list1(const sctl::Morton<DIM> *mid, const Attr *attr, const un
     }
 
     int pos = n_same;
-    for (int o = 1; o < 32; o <<= 1) {
+    for (int o = 1; o < WARP_SIZE; o <<= 1) {
         const int v = __shfl_up_sync(FULL, pos, o);
         if (lane >= o)
             pos += v;
     }
-    const int total_same = __shfl_sync(FULL, pos, 31);
+    const int total_same = __shfl_sync(FULL, pos, WARP_SIZE - 1);
     pos -= n_same;
     int ppos = par_cand >= 0 ? 1 : 0;
-    for (int o = 1; o < 32; o <<= 1) {
+    for (int o = 1; o < WARP_SIZE; o <<= 1) {
         const int v = __shfl_up_sync(FULL, ppos, o);
         if (lane >= o)
             ppos += v;
     }
-    const int total = total_same + __shfl_sync(FULL, ppos, 31);
+    const int total = total_same + __shfl_sync(FULL, ppos, WARP_SIZE - 1);
     ppos = total_same + ppos - (par_cand >= 0 ? 1 : 0);
 
     const auto put = [&](int k, int nb, const int *sh) {
@@ -746,9 +770,10 @@ __global__ void k_direct_summary(const long *__restrict__ keys, const int *__res
     long occ[4] = {};
     const bool work = i < n_boxes && keys[i] >= kDirectGroup;
     const int box = work ? direct_work[i] : 0;
-    const unsigned n_work = __popc(__ballot_sync(FULL, work));
+    const bool leader = threadIdx.x % WARP_SIZE == 0;
+    const unsigned n_work = warp_popcount(__ballot_sync(FULL, work));
     const unsigned min_level = __reduce_min_sync(FULL, work ? (unsigned)levels[box] : ~0u);
-    if (!(threadIdx.x & 31) && n_work) {
+    if (leader && n_work) {
         atomicAdd(reinterpret_cast<unsigned long long *>(join + join_n_direct_work), (unsigned long long)n_work);
         atomicMin(reinterpret_cast<unsigned long long *>(join + join_min_direct_level), (unsigned long long)min_level);
     }
@@ -761,9 +786,9 @@ __global__ void k_direct_summary(const long *__restrict__ keys, const int *__res
         occ[3] = t * t;
     }
     for (int k = 0; k < 4; ++k) {
-        for (int o = 16; o; o >>= 1)
+        for (int o = WARP_SIZE / 2; o; o >>= 1)
             occ[k] += __shfl_down_sync(FULL, occ[k], o);
-        if (!(threadIdx.x & 31) && occ[k])
+        if (leader && occ[k])
             atomicAdd(reinterpret_cast<unsigned long long *>(join + join_direct_src + k), (unsigned long long)occ[k]);
     }
 }
@@ -830,8 +855,8 @@ __global__ void k_shift_halo(HaloArgs a, ShiftPwHalo *__restrict__ out) {
     constexpr int NN = n_nbr_slots<DIM>();
     __shared__ long s_off[kHaloWarps][64];
     __shared__ unsigned s_take[kHaloWarps][64];
-    const int warp = threadIdx.x >> 5;
-    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x / WARP_SIZE;
+    const int lane = threadIdx.x % WARP_SIZE;
     const int g = blockIdx.x * kHaloWarps + warp;
     if (g >= a.n_groups)
         return;
@@ -855,18 +880,18 @@ __global__ void k_shift_halo(HaloArgs a, ShiftPwHalo *__restrict__ out) {
     int slot = 0;
     for (int ax = 0; ax < DIM; ++ax) {
         int lo = lane < n_mem ? rel[ax] : 1;
-        for (int o = 16; o; o >>= 1)
+        for (int o = WARP_SIZE / 2; o; o >>= 1)
             lo = min(lo, __shfl_xor_sync(FULL, lo, o));
         p[ax] = rel[ax] - lo;
         slot = 2 * slot + p[ax];
     }
 
-    for (int h = lane; h < 64; h += 32) {
+    for (int h = lane; h < 64; h += WARP_SIZE) {
         s_off[warp][h] = -1;
         s_take[warp][h] = 0;
     }
     __syncwarp();
-    for (int base = 0; base < n_mem * NN; base += 32) {
+    for (int base = 0; base < n_mem * NN; base += WARP_SIZE) {
         const int idx = base + lane;
         const int t = idx < n_mem * NN ? idx / NN : 0;
         const int t_slot = __shfl_sync(FULL, slot, t);
@@ -894,7 +919,7 @@ __global__ void k_shift_halo(HaloArgs a, ShiftPwHalo *__restrict__ out) {
     }
     __syncwarp();
     ShiftPwHalo &dst = out[g];
-    for (int h = lane; h < 64; h += 32) {
+    for (int h = lane; h < 64; h += WARP_SIZE) {
         dst.pw_off[h] = s_off[warp][h];
         dst.take[h] = (unsigned char)s_take[warp][h];
     }
@@ -1011,7 +1036,7 @@ void compute_device_metadata(const DeviceMetadataInputs<Real, DIM> &in, DeviceMe
         out.d_tp_up_assign, out.d_tp_up_par, out.d_tp_up_par_begin, out.d_tp_up_par_count, out.d_pw_eval_flat,
         out.d_pw_form_flat, out.d_proxy_zero_boxes, out.d_pw_out_offsets);
 
-    k_list1<Real, DIM><<<(n_boxes * 32 + BLOCK - 1) / BLOCK, BLOCK>>>(
+    k_list1<Real, DIM><<<(n_boxes + WARPS_PER_BLOCK - 1) / WARPS_PER_BLOCK, BLOCK>>>(
         in.d_mid, in.d_attr, in.d_is_global_leaf, in.d_parent, in.d_child, in.d_nbr, in.d_src_cnt_with_halo,
         out.d_centers, n_boxes, in.nlist1_stride, in.periodic, out.d_list1, out.d_list1_count,
         in.periodic ? out.d_list1_shift : nullptr);
@@ -1072,7 +1097,7 @@ void fill_shift_halos(const DeviceMetadataInputs<Real, DIM> &in, const DeviceMet
     const HaloArgs a{out.d_pw_eval_flat,   in.d_nbr,          in.d_is_global_leaf,
                      out.d_pw_out_offsets, out.d_group_begin, JoinTables(out.d_join, in.n_levels).pw_eval_off,
                      in.n_levels,          out.n_shift_groups};
-    k_shift_halo<DIM><<<(out.n_shift_groups + kHaloWarps - 1) / kHaloWarps, kHaloWarps * 32>>>(a, d_halo);
+    k_shift_halo<DIM><<<(out.n_shift_groups + kHaloWarps - 1) / kHaloWarps, kHaloWarps * WARP_SIZE>>>(a, d_halo);
 }
 
 #define DMK_INSTANTIATE_METADATA(Real, DIM)                                                                            \

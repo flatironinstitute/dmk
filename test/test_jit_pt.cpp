@@ -130,7 +130,8 @@ TEST_CASE_TEMPLATE("[JIT] compile pt/eval_targets.cu", Real, float, double) {
                            {"N_ORDER", order},
                            {"SMEM_COEFFS", 1},
                            {"BLOCK_SIZE", 256},
-                           {"TARGETS_PER_THREAD", 1}});
+                           {"TARGETS_PER_THREAD", 1},
+                           {"J_UNROLL", arch.gpu_vendor == GpuVendor::AMD ? 2 : order}});
 }
 
 constexpr char direct_name[] = "PtDirectKernel_laplace_3d";

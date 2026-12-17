@@ -1,7 +1,7 @@
 // V2 eval_targets: evaluates the downward proxy expansion at each eval-box's
 // targets (potential, or potential+gradient for EVAL_LEVEL==2). The launcher
 // prepends `using Real` + DIM / EVAL_LEVEL / N_CHARGE_DIM / N_ORDER / BLOCK_SIZE
-// / TARGETS_PER_THREAD. One launch over the eval-box grid; accumulates into
+// / TARGETS_PER_THREAD / J_UNROLL. One launch over the eval-box grid; accumulates into
 // pot_flat.
 
 #include <dmk/gpu/eval_targets_kernelargs.hpp>
@@ -78,10 +78,11 @@ __device__ __forceinline__ void cheby_step(int j, Real x, Real two_x, Real &Tpre
 
 // KERNEL_START
 
-extern "C" __global__ void PtEvalTargetsByBoxKernel(EvalTargetsArgs<Real> a) {
+extern "C" __global__ void __launch_bounds__(BLOCK_SIZE) PtEvalTargetsByBoxKernel(EvalTargetsArgs<Real> a) {
     constexpr int OUT_DIM = (EVAL_LEVEL == 1) ? 1 : (DIM + 1);
     constexpr int POT_STRIDE = N_CHARGE_DIM * OUT_DIM;
     static_assert(TARGETS_PER_THREAD > 0, "TARGETS_PER_THREAD must be positive");
+    static_assert(J_UNROLL > 0, "J_UNROLL must be positive");
 
     constexpr int n2 = N_ORDER * N_ORDER;
     constexpr int coeffs_stride_per_dim = (DIM == 2) ? n2 : n2 * N_ORDER;
@@ -162,6 +163,7 @@ extern "C" __global__ void PtEvalTargetsByBoxKernel(EvalTargetsArgs<Real> a) {
                     two_y[q] = Real{2} * y[q];
                 }
 
+#pragma unroll J_UNROLL
                 for (int j = 0; j < N_ORDER; ++j) {
                     Real Tyj[TARGETS_PER_THREAD];
                     Real dTyj[TARGETS_PER_THREAD];
@@ -245,7 +247,7 @@ extern "C" __global__ void PtEvalTargetsByBoxKernel(EvalTargetsArgs<Real> a) {
                         dTy_jm1[q] = Real{1};
                     }
 
-#pragma unroll
+#pragma unroll J_UNROLL
                     for (int j = 0; j < N_ORDER; ++j) {
                         Real Tyj[TARGETS_PER_THREAD];
                         Real dTyj[TARGETS_PER_THREAD];

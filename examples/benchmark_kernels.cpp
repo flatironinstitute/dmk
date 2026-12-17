@@ -277,7 +277,7 @@ template <typename Real>
 void unpin_host_buffer([[maybe_unused]] std::vector<Real> &buf, [[maybe_unused]] bool pinned) {
 #ifdef DMK_GPU_OFFLOAD
     if (pinned)
-        dmk::gpu::gpuHostUnregister(buf.data());
+        dmk::gpu::helpers::warn_on_gpu_error(dmk::gpu::gpuHostUnregister(buf.data()), "gpuHostUnregister");
 #endif
 }
 

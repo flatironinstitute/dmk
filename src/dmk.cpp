@@ -53,8 +53,8 @@ struct pdmk_tree_impl {
     pdmk_params params;
 };
 
+#ifdef DMK_GPU_ESP
 // GpuState is incomplete here, so the handle needs an explicit deleter.
-#ifdef DMK_GPU_OFFLOAD
 struct pdmk_esp_gpu_deleter {
     void operator()(dmk::GpuState *gpu) const { dmk::esp_destroy_gpu_plan(gpu); }
 };
@@ -62,7 +62,7 @@ struct pdmk_esp_gpu_deleter {
 
 struct pdmk_esp_plan_impl {
     std::variant<std::unique_ptr<dmk::EspPlan<float>>, std::unique_ptr<dmk::EspPlan<double>>> plan;
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
     std::unique_ptr<dmk::GpuState, pdmk_esp_gpu_deleter> gpu;
     int gpu_device_id = 0;
 #endif
@@ -275,8 +275,8 @@ void validate_esp_args(dmk_communicator comm, const pdmk_esp_params &params) {
              " supports only 3D free-space (use_periodic=0)");
 
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
-#ifndef DMK_GPU_OFFLOAD
-        fail("eval_path=GPU requires the library to be built with -DDMK_GPU_OFFLOAD=ON");
+#ifndef DMK_GPU_ESP
+        fail("ESP eval_path=GPU requires a CUDA build (-DDMK_GPU_OFFLOAD=ON -DDMK_GPU_BACKEND=CUDA)");
 #else
         if (params.n_dim != 3)
             fail("ESP eval_path=GPU is only supported in 3D");
@@ -1943,7 +1943,7 @@ inline void esp_copy_result(const dmk::PotGrad<Real> &result, int n, Real *pot_s
 // FFTs/SIMD throughout), it never up-converts through a double plan.
 // (A template can't have C language linkage, so this lives here rather than in the extern "C"
 // block below, which only holds the non-template pdmk_esp_eval/evalf wrappers.)
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
 // GpuSrStrategy is one enumerator, so the independent CPU pruning bits collapse by precedence.
 GpuSrStrategy esp_gpu_strategy(const pdmk_esp_params &params) {
     if (esp_prune_source(params))
@@ -1975,19 +1975,16 @@ pdmk_esp_plan esp_plan_create_impl(pdmk_esp_params params) {
     auto impl = std::make_unique<pdmk_esp_plan_impl>();
     auto plan = std::make_unique<dmk::EspPlan<Real>>(params);
 
+#ifdef DMK_GPU_ESP
     if (params.eval_path == DMK_EVAL_PATH_GPU) {
-#ifdef DMK_GPU_OFFLOAD
         dmk::gpu::pt::bind_gpu_device(params.gpu_device_id);
         gpu::helpers::ScopedDevice device_scope(params.gpu_device_id);
         esp_report_inert_gpu_tuning(params);
         impl->gpu.reset(
             dmk::esp_create_gpu_plan<Real>(plan.get(), esp_gpu_strategy(params), esp_gpu_sort_mode(params)));
         impl->gpu_device_id = params.gpu_device_id;
-#else
-        throw api_error(DMK_ERR_INVALID_ARGUMENT, "pdmk_esp_params.eval_path is GPU but this build has no GPU support "
-                                                  "(configure with -DDMK_GPU_OFFLOAD=ON)");
-#endif
     }
+#endif
 
     impl->plan = std::move(plan);
     return impl.release();
@@ -2011,7 +2008,7 @@ inline void pdmk_esp_eval_impl(pdmk_esp_plan plan, int n, const Real *r_src, con
                 // pack_payload reads normal per source for the Stresslet and nothing else.
                 if (p->params.kernel == DMK_STRESSLET && n > 0 && normal == nullptr)
                     throw api_error(DMK_ERR_INVALID_ARGUMENT, "ESP Stresslet requires a non-null normal array");
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
                 if (impl->gpu) {
                     gpu::helpers::ScopedDevice device_scope(impl->gpu_device_id);
                     esp_copy_result<Real>(dmk::esp_eval_gpu(impl->gpu.get(), n, r_src, charges, normal), n, pot_src);
