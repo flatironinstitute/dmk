@@ -1,5 +1,5 @@
 #include <dmk/cuda/pt/state.hpp>
-#include <dmk/nvtx_wrapper.h>
+#include <dmk/profiling.hpp>
 
 #include "metadata.hpp"
 
@@ -270,7 +270,7 @@ BuildInputs<Real, DIM> to_build_inputs(DMKPtTree<Real, DIM> &tree, const DeviceM
     in.device_metadata = &md;
 
     sctl::Profile::Tic("tbi_topology", &tree.comm());
-    nvtxRangePush("tbi_topology");
+    profiling::push("tbi_topology");
     // --- Topology ---
     auto &topo = in.topology;
     const int n_boxes = tree.n_boxes();
@@ -279,7 +279,7 @@ BuildInputs<Real, DIM> to_build_inputs(DMKPtTree<Real, DIM> &tree, const DeviceM
     topo.n_levels = n_levels;
     topo.nlist1_stride = (1 << (2 * DIM)) - (1 << DIM) + 1;
     topo.n_neighbors = sctl::pow<DIM>(3);
-    nvtxRangePop();
+    profiling::pop();
     sctl::Profile::Toc();
 
     // --- Particles ---
@@ -290,7 +290,7 @@ BuildInputs<Real, DIM> to_build_inputs(DMKPtTree<Real, DIM> &tree, const DeviceM
     part.n_src_before_owned = tree.n_src_before_owned;
 
     sctl::Profile::Tic("tbi_fourier", &tree.comm());
-    nvtxRangePush("tbi_fourier");
+    profiling::push("tbi_fourier");
     // --- Fourier + per-level geometry ---
     auto &fou = in.fourier;
     fou.n_pw = tree.expansion_constants.n_pw_diff;
@@ -378,10 +378,10 @@ BuildInputs<Real, DIM> to_build_inputs(DMKPtTree<Real, DIM> &tree, const DeviceM
         fou.proxy_ball_r2 = (int)(r * r);
     }
 
-    nvtxRangePop();
+    profiling::pop();
     sctl::Profile::Toc();
     sctl::Profile::Tic("tbi_worklists", &tree.comm());
-    nvtxRangePush("tbi_worklists");
+    profiling::push("tbi_worklists");
     // --- Worklists: the lists were built on the device; only the level tables come back ---
     auto &w = in.worklists;
     const auto level_table = [&](const long *off, std::vector<int> &o, std::vector<int> &c) {
@@ -404,7 +404,7 @@ BuildInputs<Real, DIM> to_build_inputs(DMKPtTree<Real, DIM> &tree, const DeviceM
         w.pw_in_pool_base[L] = total_slots;
         total_slots += w.pw_eval_box_count[L];
     }
-    nvtxRangePop();
+    profiling::pop();
     sctl::Profile::Toc();
 
     // --- Scratch strides / sizes ---

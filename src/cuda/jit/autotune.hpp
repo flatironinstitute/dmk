@@ -93,7 +93,7 @@ std::filesystem::path default_tuning_cache_path();
 std::string read_tuning_cache(const std::filesystem::path &path);
 /// Serve lookups on `path` from `contents` rather than the file; only a `writer` appends new results to it.
 void preload_tuning_cache(const std::filesystem::path &path, const std::string &contents, bool writer);
-std::string current_cuda_device_key();
+std::string current_gpu_device_key();
 bool env_flag_enabled(const char *name);
 std::vector<TuningParams> expand_grid(const std::vector<TuningParameter> &space);
 std::string tuning_params_to_string(const TuningParams &params);
@@ -307,7 +307,7 @@ GridTuneDecision tune_grid(const GridTuneOptions &options, const std::vector<Tun
     const bool force = options.force || env_flag_enabled("DMK_JIT_AUTOTUNE_FORCE");
     const std::filesystem::path cache_path =
         options.cache_path.empty() ? default_tuning_cache_path() : options.cache_path;
-    const std::string device_key = current_cuda_device_key();
+    const std::string device_key = current_gpu_device_key();
     const std::string cache_key = device_key + "|" + options.key;
 
     JsonTuningCache cache(cache_path);

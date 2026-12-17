@@ -27,7 +27,7 @@
 #include <tuple>
 #include <unistd.h>
 
-#include <dmk/nvtx_wrapper.h>
+#include <dmk/profiling.hpp>
 #include <dmk/omp_wrapper.hpp>
 
 namespace dmk {
@@ -1160,12 +1160,12 @@ void DMKPtTree<Real, DIM>::generate_metadata() {
     sctl::Profile::Scoped profile("generate_metadata", &comm_);
     logger->debug("generating tree traversal metadata and other constants");
 
-    nvtxRangePush("mld_data_offsets");
+    profiling::push("mld_data_offsets");
     compute_data_offsets();
-    nvtxRangePop();
-    nvtxRangePush("mld_level_idx");
+    profiling::pop();
+    profiling::push("mld_level_idx");
     compute_level_indices_and_boxsizes();
-    nvtxRangePop();
+    profiling::pop();
     compute_box_centers();
     accumulate_subtree_counts();
     gather_owned_source_positions();
@@ -1203,7 +1203,7 @@ void DMKPtTree<Real, DIM>::metadata_for_gpu(int max_depth) {
 template <typename Real, int DIM>
 void DMKPtTree<Real, DIM>::upward_pass() {
     sctl::Profile::Scoped profile("upward_pass", &comm_);
-    nvtxRangePush("upward_pass");
+    profiling::push("upward_pass");
     logger->info("upward pass started");
 
     if (params.eval_path != DMK_EVAL_PATH_CPU)
@@ -1213,7 +1213,7 @@ void DMKPtTree<Real, DIM>::upward_pass() {
     cpu_upward_pass();
 
     logger->info("upward pass finished");
-    nvtxRangePop();
+    profiling::pop();
 }
 
 template <typename Real, int DIM>
@@ -1307,7 +1307,7 @@ void DMKPtTree<Real, DIM>::cpu_upward_pass() {
 
 template <typename Real, int DIM>
 void DMKPtTree<Real, DIM>::init_planewave_data() {
-    nvtxRangePush("init_planewave_data");
+    profiling::push("init_planewave_data");
     sctl::Profile::Scoped profile("init_planewave_data", &comm_);
     // Only care about diff, windowed is in a temp data structure
     const int n_pw = expansion_constants.n_pw_diff;
@@ -1330,7 +1330,7 @@ void DMKPtTree<Real, DIM>::init_planewave_data() {
         pw_out_size = last_offset;
         pw_out.ReInit(last_offset);
     }
-    nvtxRangePop();
+    profiling::pop();
 }
 
 template <typename Real, int DIM>
@@ -1798,7 +1798,7 @@ void DMKPtTree<Real, DIM>::evaluate_direct_interactions() {
 template <typename Real, int DIM>
 void DMKPtTree<Real, DIM>::downward_pass() {
     sctl::Profile::Scoped prof("downward_pass", &comm_);
-    nvtxRangePush("downward_pass");
+    profiling::push("downward_pass");
     sctl::Profile::Tic("downward_pass_init", &comm_);
     logger->info("downward pass started");
 
@@ -1819,7 +1819,7 @@ void DMKPtTree<Real, DIM>::downward_pass() {
     comm_.Barrier();
     sctl::Profile::Toc();
 #endif
-    nvtxRangePop();
+    profiling::pop();
 }
 
 template <typename Real, int DIM>
@@ -1869,7 +1869,7 @@ template <typename Real, int DIM>
 void DMKPtTree<Real, DIM>::desort_potentials(Real *pot_src, Real *pot_trg) {
     logger->info("De-sorting potentials into user arrays");
     sctl::Profile::Tic("pdmk_tree_eval_sync", &comm_);
-    nvtxRangePush("pdmk_tree_eval_sync");
+    profiling::push("pdmk_tree_eval_sync");
 
     sctl::Vector<Real> res_src, res_trg;
     if (params.eval_src != DMK_NO_RESULT) {
@@ -1881,7 +1881,7 @@ void DMKPtTree<Real, DIM>::desort_potentials(Real *pot_src, Real *pot_trg) {
         sctl::Vector<Real>(res_trg.Dim(), pot_trg, false) = res_trg;
     }
     sctl::Profile::Toc();
-    nvtxRangePop();
+    profiling::pop();
     logger->info("De-sort complete");
 }
 

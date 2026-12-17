@@ -23,7 +23,7 @@
 #include <dmk/version.h>
 #include <sctl.hpp>
 
-#include <dmk/nvtx_wrapper.h>
+#include <dmk/profiling.hpp>
 #include <dmk/omp_wrapper.hpp>
 #include <dmk/testing.hpp>
 
@@ -1834,10 +1834,10 @@ inline void pdmk_tree_eval(pdmk_tree tree, Real *pot_src, Real *pot_trg) {
                 const ScopedSingleThread thread_scope(is_gpu);
                 const auto &comm = t->GetComm();
                 sctl::Profile::Scoped prof("pdmk_tree_eval", &comm);
-                nvtxRangePush("pdmk_tree_eval");
+                dmk::profiling::push("pdmk_tree_eval");
                 t->eval();
                 t->desort_potentials(pot_src, pot_trg);
-                nvtxRangePop();
+                dmk::profiling::pop();
             } else {
                 throw api_error(DMK_ERR_INVALID_ARGUMENT, "tree precision does not match eval precision");
             }

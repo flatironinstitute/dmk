@@ -6,7 +6,7 @@
 #include <dmk/direct.hpp>
 #include <dmk/error.hpp>
 #include <dmk/logger.h>
-#include <dmk/nvtx_wrapper.h>
+#include <dmk/profiling.hpp>
 
 #include "../jit/autotune.hpp"
 #include "metadata.hpp"
@@ -61,7 +61,7 @@ void selectDevice(const sctl::Comm &comm, int log_level, int requested) {
 // so DMK_NVTX_SYNC=1 syncs the pass's stream before the pop. That serializes the
 // pipeline -- it is a measurement mode, and the per-pass numbers it reports are
 // uncontended ones, not the times those passes take in a real eval.
-bool nvtx_sync() {
+bool profile_sync() {
     static const bool on = [] {
         const char *v = std::getenv("DMK_NVTX_SYNC");
         return v && std::atoi(v) != 0;
@@ -69,16 +69,14 @@ bool nvtx_sync() {
     return on;
 }
 
-struct NvtxPass {
-    NvtxPass(const char *name, gpuStream_t stream) : stream_(stream) { nvtxRangePush(name); }
-    ~NvtxPass() {
-        if (nvtx_sync() && stream_)
+struct ProfilePass {
+    ProfilePass(const char *name, gpuStream_t stream) : range_(name), stream_(stream) {}
+    ~ProfilePass() {
+        if (profile_sync() && stream_)
             gpuStreamSynchronize(stream_);
-        nvtxRangePop();
     }
-    NvtxPass(const NvtxPass &) = delete;
-    NvtxPass &operator=(const NvtxPass &) = delete;
 
+    profiling::Range range_;
     gpuStream_t stream_;
 };
 
@@ -336,7 +334,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
                       const sctl::Vector<Real> &charge, const sctl::Vector<Real> &normal,
                       const sctl::Vector<Real> &r_trg) {
     const gpuStream_t stream = 0;
-    NvtxPass treeprof("build_tree", stream);
+    ProfilePass treeprof("build_tree", stream);
     selectDevice(comm, params.log_level, params.gpu_device_id);
     share_tuning_cache(comm);
     n_src_local_ = r_src.Dim() / DIM;
@@ -347,16 +345,16 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
     stage_charges(charge.Dim() ? &charge[0] : nullptr, normal.Dim() ? &normal[0] : nullptr);
 
     // host precompute only
-    nvtxRangePush("cpu_tree_init");
+    profiling::push("cpu_tree_init");
     tree_ = std::make_unique<DMKPtTree<Real, DIM>>(comm, params, r_src, charge, normal, r_trg);
-    nvtxRangePop();
+    profiling::pop();
     dev_tree_ = std::make_unique<device_tree::PtTree<Real, DIM>>(comm);
 
     // a host array is uploaded once to serve both the refinement and the source set
     helpers::DeviceBuffer<Real> staged;
     const Real *src = device_coords(r_src, space_, staged);
     { // the topology, which update_points keeps
-        NvtxPass gprof("refine", stream);
+        ProfilePass gprof("refine", stream);
         sctl::Profile::Scoped profile("refine", &comm);
         constexpr bool balance21 = true;
         constexpr int halo = 0;
@@ -412,7 +410,7 @@ Tree<Real, DIM>::Tree(const sctl::Comm &comm, const pdmk_params &params, const s
 template <typename Real, int DIM>
 void Tree<Real, DIM>::update_points(const sctl::Vector<Real> &r_src, const sctl::Vector<Real> &charge,
                                     const sctl::Vector<Real> &normal, const sctl::Vector<Real> &r_trg) {
-    NvtxPass prof("update_points", 0);
+    ProfilePass prof("update_points", 0);
     n_src_local_ = r_src.Dim() / DIM;
     n_trg_local_ = r_trg.Dim() / DIM;
     stage_charges(charge.Dim() ? &charge[0] : nullptr, normal.Dim() ? &normal[0] : nullptr);
@@ -439,7 +437,7 @@ void Tree<Real, DIM>::add_particles(const Real *src, const sctl::Vector<Real> &r
     const auto &params = tree_->params;
     const sctl::Long n_trg = n_trg_local_;
     { // each particle into the leaf holding it
-        NvtxPass gprof("add_particles", stream);
+        ProfilePass gprof("add_particles", stream);
         sctl::Profile::Scoped profile("add_particles", &comm);
         dev_tree_->AddParticles("pdmk_src", src, n_src_local_, MemSpace::Device);
         if (n_trg)
@@ -485,7 +483,7 @@ template <typename Real, int DIM>
 void Tree<Real, DIM>::refresh_particles() {
     const gpuStream_t stream = 0;
     {
-        NvtxPass gprof("box_status", stream);
+        ProfilePass gprof("box_status", stream);
         sctl::Long node_begin = 0;
         sctl::Long node_end = 0;
         dev_tree_->OwnedRange(node_begin, node_end);
@@ -497,7 +495,7 @@ void Tree<Real, DIM>::refresh_particles() {
         box_status<DIM>(bi, bo);
     }
     {
-        NvtxPass gprof("scatter_charges", stream);
+        ProfilePass gprof("scatter_charges", stream);
         scatter_charges();
     }
     // registering particle data may have moved the tree's arena
@@ -519,7 +517,7 @@ void Tree<Real, DIM>::build_metadata() {
     sctl::Long node_begin = 0;
     sctl::Long node_end = 0;
     { // adopt its nodes
-        NvtxPass gprof("adopt_nodes", stream);
+        ProfilePass gprof("adopt_nodes", stream);
         sctl::Profile::Scoped profile("adopt_nodes", &comm);
         dev_tree_->OwnedRange(node_begin, node_end);
         tree_->adopt_device_tree(dev_tree_->NodeMID().size(), node_begin, node_end);
@@ -533,7 +531,7 @@ void Tree<Real, DIM>::build_metadata() {
     state_.reset(); // it views the metadata being replaced
     md_ = std::make_unique<DeviceMetadata<Real, DIM>>();
     { // subtree counts, both expansion flags and the particle offsets, enqueued only
-        NvtxPass gprof("box_status", stream);
+        ProfilePass gprof("box_status", stream);
         sctl::Profile::Scoped profile("box_status", &comm);
         md_->allocate(nb, stride, params.use_periodic);
         if (nb) {
@@ -543,7 +541,7 @@ void Tree<Real, DIM>::build_metadata() {
             // (refined, owned sources under) is summed over every rank holding it.
             if (comm.Size() > 1)
                 bi.globalize = [this, &comm, &bi, nb](BoxStatusOutputs &o) {
-                    NvtxPass gprof("node_status", 0);
+                    ProfilePass gprof("node_status", 0);
                     sctl::Profile::Scoped profile("node_status", &comm);
                     helpers::DeviceBuffer<sctl::Long> held;
                     held.resize(nb, 0);
@@ -559,12 +557,12 @@ void Tree<Real, DIM>::build_metadata() {
         }
     }
     { // sorts the staged charges; needs only the tree, so it overlaps the pass above
-        NvtxPass gprof("scatter_charges", stream);
+        ProfilePass gprof("scatter_charges", stream);
         sctl::Profile::Scoped profile("scatter_charges", &comm);
         scatter_charges();
     }
     { // per-box geometry, interaction lists and work lists, on the device
-        NvtxPass gprof("device_metadata", stream);
+        ProfilePass gprof("device_metadata", stream);
         sctl::Profile::Scoped profile("device_metadata", &comm);
         auto &m = *md_;
         m.in.d_src_cnt_global = comm.Size() > 1 ? m.bo.d_src_counts_global : m.bo.d_src_counts_owned;
@@ -605,7 +603,7 @@ void Tree<Real, DIM>::build_metadata() {
     }
 
     {
-        NvtxPass gprof("device_metadata_join", stream);
+        ProfilePass gprof("device_metadata_join", stream);
         sctl::Profile::Scoped profile("device_metadata_join", &comm);
         finish_device_metadata<Real>(md_->out, tree_->n_levels());
         tree_->pw_out_size = md_->out.pw_out_size;
@@ -619,7 +617,7 @@ void Tree<Real, DIM>::build_metadata() {
 
     { // build the device state
         sctl::Profile::Scoped profile("state_ctor", &comm);
-        NvtxPass gprof("state_ctor", stream);
+        ProfilePass gprof("state_ctor", stream);
         auto inputs = to_build_inputs(*tree_, md_->out);
         inputs.topology.d_nbr = reinterpret_cast<const long *>(dev_tree_->Lists().nbr.data());
         inputs.worklists.d_shift_halo = md_->shift_halo.data();
@@ -634,7 +632,7 @@ void Tree<Real, DIM>::build_metadata() {
 
     {
         sctl::Profile::Scoped profile("bind_charges", &comm);
-        NvtxPass gprof("bind_charges", stream);
+        ProfilePass gprof("bind_charges", stream);
         bind_charges();
     }
 }
@@ -661,7 +659,7 @@ void Tree<Real, DIM>::eval() {
     {
         // Neither proxy buffer is zeroed: every box either has a writer that assigns before it
         // accumulates, or is cleared per-slab inside the pass that reads it.
-        NvtxPass r("pt_upward", ws);
+        ProfilePass r("pt_upward", ws);
         pt::upward(*state_, ws);
     }
     if (GetComm().Size() > 1) { // sum each box's partial expansions over the ranks holding it
@@ -679,27 +677,27 @@ void Tree<Real, DIM>::eval() {
         DMK_CHECK_GPU(gpuStreamWaitEvent(ws, exchanged, 0));
     }
     {
-        NvtxPass r("pt_form_outgoing", ws);
+        ProfilePass r("pt_form_outgoing", ws);
         pt::form_outgoing(*state_, ws);
     }
     {
-        NvtxPass r("pt_downward", ws);
+        ProfilePass r("pt_downward", ws);
         pt::downward(*state_, ws);
     }
     {
-        NvtxPass r("pt_eval_targets", ws);
+        ProfilePass r("pt_eval_targets", ws);
         pt::eval_targets(*state_, ws);
     }
     {
-        NvtxPass r("pt_direct", ds);
+        ProfilePass r("pt_direct", ds);
         pt::direct(*state_, ds);
     }
     {
-        NvtxPass r("pt_self_correction", ds);
+        ProfilePass r("pt_self_correction", ds);
         pt::self_correction(*state_, ds);
     }
     {
-        NvtxPass r("pt_finalize", nullptr);
+        ProfilePass r("pt_finalize", nullptr);
         state_->finalize();
     }
     helpers::check_device_errors("tree eval");

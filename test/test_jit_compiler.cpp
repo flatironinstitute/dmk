@@ -57,6 +57,7 @@ bool no_device() {
 TEST_CASE_TEMPLATE("[JIT] launch self-correction on the active device" * doctest::skip(no_device()), Real, float, double) {
     const auto arch = query_device_architecture();
     CAPTURE(arch.target);
+    CHECK(arch.multiprocessor_count > 0);
     const auto binary = compile_self_correction<Real>(arch);
     INFO(binary.log);
 

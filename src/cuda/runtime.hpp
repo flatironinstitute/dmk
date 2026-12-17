@@ -7,9 +7,6 @@
 #define DMK_GPU_RT(name) hip##name
 #else
 #include <cuda_runtime.h>
-#if __has_include(<cuda_profiler_api.h>)
-#include <cuda_profiler_api.h>
-#endif
 #define DMK_GPU_RT(name) cuda##name
 #endif
 
@@ -187,20 +184,6 @@ inline gpuError_t gpuEventSynchronize(gpuEvent_t e) {
 inline gpuError_t gpuEventElapsedTime(float *ms, gpuEvent_t start, gpuEvent_t stop) {
     return DMK_GPU_RT(EventElapsedTime)(ms, start, stop);
 }
-
-// Only the benchmark uses the profiler API. Some CUDA installations omit its header.
-#if defined(DMK_GPU_BACKEND_HIP) || __has_include(<cuda_profiler_api.h>)
-inline gpuError_t gpuProfilerStart() {
-    return DMK_GPU_RT(ProfilerStart)();
-}
-
-inline gpuError_t gpuProfilerStop() {
-    return DMK_GPU_RT(ProfilerStop)();
-}
-#else
-inline gpuError_t gpuProfilerStart() { return cudaErrorNotSupported; }
-inline gpuError_t gpuProfilerStop() { return cudaErrorNotSupported; }
-#endif
 
 } // namespace dmk::gpu
 

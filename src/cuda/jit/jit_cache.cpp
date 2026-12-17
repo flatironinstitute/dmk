@@ -31,13 +31,17 @@ DeviceArchitecture query_device_architecture() {
         throw std::runtime_error(std::string("gpuGetDeviceProperties failed: ") + gpuGetErrorString(err));
     }
 
+    DeviceArchitecture arch{};
 #ifdef DMK_GPU_BACKEND_HIP
-    return {.gpu_vendor = GpuVendor::AMD, .target = prop.gcnArchName, .warp_size = prop.warpSize};
+    arch.gpu_vendor = GpuVendor::AMD;
+    arch.target = prop.gcnArchName;
 #else
-    return {.gpu_vendor = GpuVendor::NVIDIA,
-            .target = "sm_" + std::to_string(prop.major) + std::to_string(prop.minor),
-            .warp_size = prop.warpSize};
+    arch.gpu_vendor = GpuVendor::NVIDIA;
+    arch.target = "sm_" + std::to_string(prop.major) + std::to_string(prop.minor);
 #endif
+    arch.warp_size = prop.warpSize;
+    arch.multiprocessor_count = prop.multiProcessorCount;
+    return arch;
 }
 
 std::string JitKey::to_string() const {
@@ -46,7 +50,7 @@ std::string JitKey::to_string() const {
     s += name;
     s += "|real=";
     s += real;
-    s += "|sm=";
+    s += "|arch=";
     s += device_arch.target;
     for (const auto &[k, v] : params) {
         s += '|';

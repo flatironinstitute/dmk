@@ -1,5 +1,6 @@
 #include "autotune.hpp"
 
+#include "jit_cache.hpp"
 #include "jit_compiler.hpp"
 
 #include <dmk/logger.h>
@@ -323,16 +324,9 @@ std::filesystem::path default_tuning_cache_path() {
     return std::filesystem::path("dmk_jit_autotune.jsonl");
 }
 
-std::string current_cuda_device_key() {
-    int device = 0;
-    check_gpu(gpuGetDevice(&device), "gpuGetDevice");
-
-    gpuDeviceProp prop{};
-    check_gpu(gpuGetDeviceProperties(&prop, device), "gpuGetDeviceProperties");
-
-    std::ostringstream os;
-    os << "sm=" << prop.major << prop.minor << "|sms=" << prop.multiProcessorCount;
-    return os.str();
+std::string current_gpu_device_key() {
+    const auto arch = query_device_architecture();
+    return "arch=" + arch.target + "|units=" + std::to_string(arch.multiprocessor_count);
 }
 
 bool env_flag_enabled(const char *name) {

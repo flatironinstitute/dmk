@@ -8,7 +8,7 @@
 #include <dmk/esp.hpp>
 
 #include <cufinufft.h>
-#include <dmk/nvtx_wrapper.h>
+#include <dmk/profiling.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -21,11 +21,6 @@
 namespace dmk {
 
 using namespace dmk::gpu;
-
-struct NvtxRange {
-    explicit NvtxRange(const char *name) { nvtxRangePush(name); }
-    ~NvtxRange() { nvtxRangePop(); }
-};
 
 // One stream for every GpuState, so what one state returns to the pool serves the next. Blocking, so it
 // stays ordered with the legacy stream cuFINUFFT works on.
@@ -244,7 +239,7 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
 
     // Step 1: spread each channel onto its own grid. setpts binds once for all of them.
     {
-        NvtxRange range("long_range/spread");
+        profiling::Range range("long_range/spread");
         // cuFINUFFT is on the default stream, our copies on gpu.stream: sync before setpts.
         gpuError_t cerr = gpuDeviceSynchronize();
         if (cerr != gpuSuccess)
@@ -271,14 +266,14 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
 
     // Step 2: forward FFT each channel, in place.
     {
-        NvtxRange range("long_range/fft_forward");
+        profiling::Range range("long_range/fft_forward");
         for (int ch = 0; ch < nch; ++ch)
             fft(d_b + ch * ntot, CUFFT_FORWARD, "forward");
     }
 
     // Step 3: the per-mode projector, n_channels spectra -> out_dim spectra.
     {
-        NvtxRange range("long_range/project");
+        profiling::Range range("long_range/project");
         dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
         a.ntot = static_cast<int>(ntot);
         a.nf = gpu.nf;
@@ -294,7 +289,7 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
 
     // Step 4: inverse FFT + normalize each output component, in place.
     {
-        NvtxRange range("long_range/fft_inverse_normalize");
+        profiling::Range range("long_range/fft_inverse_normalize");
         for (int k = 0; k < odim; ++k) {
             fft(d_u_hat + k * ntot, CUFFT_INVERSE, "inverse");
             normalize(d_u_hat + k * ntot);
@@ -303,7 +298,7 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
 
     // Step 5: interpolate each component back to the NU points.
     {
-        NvtxRange range("long_range/interp_setpts");
+        profiling::Range range("long_range/interp_setpts");
         int ier = cufinufft_setpts_t<Real>(gpu.cfnufft_plan_2, n, const_cast<Real *>(d_x), const_cast<Real *>(d_y),
                                            const_cast<Real *>(d_z));
         if (ier != 0)
@@ -316,7 +311,7 @@ static void long_range_gpu(GpuState &gpu, int n, const KernelDims &dims, const R
     for (int k = 0; k < odim; ++k) {
         if (!d_out[k])
             continue;
-        NvtxRange range("long_range/interp_accumulate");
+        profiling::Range range("long_range/interp_accumulate");
         int ier = cufinufft_execute_t<Real>(gpu.cfnufft_plan_2, d_nu_c, d_u_hat + k * ntot);
         if (ier != 0)
             throw std::runtime_error("long_range_gpu: cufinufft_execute interp failed, ier=" + std::to_string(ier));
@@ -372,7 +367,7 @@ struct EvalBuffers {
 template <typename Real>
 static EvalBuffers<Real> upload_inputs(GpuState *gpu, int n, const KernelDims &dims, const Real *r_src,
                                        const Real *charges, const Real *normals) {
-    NvtxRange range("eval/upload_input");
+    profiling::Range range("eval/upload_input");
     EvalBuffers<Real> b;
 
     ensure_capacity(gpu->d_scratch_pos, gpu->scratch_pos_cap,
@@ -414,7 +409,7 @@ static EvalBuffers<Real> upload_inputs(GpuState *gpu, int n, const KernelDims &d
 template <typename Real>
 static void pack_long_range_inputs(GpuState *gpu, int n, const KernelDims &dims, Real scale, const EvalBuffers<Real> &b,
                                    Real *&d_x, Real *&d_y, Real *&d_z, ComplexT<Real> *&d_c) {
-    NvtxRange range("eval/long_range_setup");
+    profiling::Range range("eval/long_range_setup");
     ensure_capacity(gpu->d_scratch_lr_xyz, gpu->scratch_lr_xyz_cap, 3 * std::size_t(n) * sizeof(Real), gpu->stream);
     d_x = reinterpret_cast<Real *>(gpu->d_scratch_lr_xyz);
     d_y = d_x + n;
@@ -441,7 +436,7 @@ static void pack_long_range_inputs(GpuState *gpu, int n, const KernelDims &dims,
 template <typename Real>
 static void download_outputs(GpuState *gpu, int n, const KernelDims &dims, const EvalBuffers<Real> &b,
                              const std::array<std::span<Real>, 4> &sp) {
-    NvtxRange range("eval/download_output");
+    profiling::Range range("eval/download_output");
     gpuStreamSynchronize(gpu->stream);
     for (int k = 0; k < dims.out_dim; ++k)
         gpuMemcpy(sp[k].data(), b.out[k], n * sizeof(Real), gpuMemcpyDeviceToHost);
@@ -464,7 +459,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
     const EvalBuffers<Real> b = upload_inputs<Real>(gpu, n, dims, r_src, charges, normals);
 
     {
-        NvtxRange range("eval/short_range");
+        profiling::Range range("eval/short_range");
         dmk::gpu::esp::short_range_gpu<Real>(*gpu, n, b.pos_aos, b.charges, b.out[0], b.out[1], b.out[2], b.out[3]);
     }
 
@@ -474,7 +469,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
     pack_long_range_inputs<Real>(gpu, n, dims, scale, b, d_x, d_y, d_z, d_c);
 
     {
-        NvtxRange range("eval/long_range");
+        profiling::Range range("eval/long_range");
         long_range_gpu<Real>(*gpu, n, dims, d_x, d_y, d_z, d_c, scale, b.out);
     }
 
@@ -495,7 +490,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
             factor = Real(gpu->self_factor);
         }
         if (count > 0) {
-            NvtxRange range("eval/self_interaction");
+            profiling::Range range("eval/self_interaction");
             dmk::gpu::EspSupportArgs<Real, ComplexT<Real>> a;
             a.n = n;
             a.charge_dim = dims.charge_dim;
@@ -514,7 +509,7 @@ static PotGrad<Real> esp_eval_gpu_impl(GpuState *gpu, int n, const Real *r_src, 
     // Free-space zero-mode gauge: the truncated Stokeslet symbol drops k=0, so a non-neutral net
     // force leaves a constant offset (Bagge & Tornberg).
     if (gpu->kernel == DMK_STOKESLET && !gpu->use_periodic) {
-        NvtxRange range("eval/zero_mode_gauge");
+        profiling::Range range("eval/zero_mode_gauge");
         Real netf[3] = {Real(0), Real(0), Real(0)};
         for (int i = 0; i < n; ++i)
             for (int k = 0; k < 3; ++k)
@@ -546,7 +541,7 @@ static PotGrad<Real> esp_eval_gpu_short_range_impl(GpuState *gpu, int n, const R
     const EvalBuffers<Real> b = upload_inputs<Real>(gpu, n, dims, r_src, charges, normals);
 
     {
-        NvtxRange range("eval/short_range");
+        profiling::Range range("eval/short_range");
         dmk::gpu::esp::short_range_gpu<Real>(*gpu, n, b.pos_aos, b.charges, b.out[0], b.out[1], b.out[2], b.out[3]);
     }
 

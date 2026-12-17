@@ -2,6 +2,7 @@
 #include <dmk/direct.hpp>
 #include <dmk/omp_wrapper.hpp>
 #include <dmk/periodic_reference.hpp>
+#include <dmk/profiling.hpp>
 #include <dmk/util.hpp>
 #include <sctl.hpp>
 
@@ -848,19 +849,15 @@ void print_error_distribution(const std::string &label, const PointErrors &e, st
     os << "\n";
 }
 
-// Bracket the timed loop on the GPU path, so `nsys/ncu -c cudaProfilerApi` excludes setup and warmup.
-void profiler_start([[maybe_unused]] const Config &cfg) {
-#ifdef DMK_GPU_OFFLOAD
+// Capture just the timed loop with nsys -c cudaProfilerApi or rocprofv3 --selected-regions.
+void profiler_start(const Config &cfg) {
     if (cfg.eval_path == DMK_EVAL_PATH_GPU)
-        dmk::gpu::gpuProfilerStart();
-#endif
+        dmk::profiling::start();
 }
 
-void profiler_stop([[maybe_unused]] const Config &cfg) {
-#ifdef DMK_GPU_OFFLOAD
+void profiler_stop(const Config &cfg) {
     if (cfg.eval_path == DMK_EVAL_PATH_GPU)
-        dmk::gpu::gpuProfilerStop();
-#endif
+        dmk::profiling::stop();
 }
 
 // Setup shared by the DMK and DIRECT benchmarks: per-rank inputs (optionally page-locked), the

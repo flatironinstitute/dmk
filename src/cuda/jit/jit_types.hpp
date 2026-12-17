@@ -25,6 +25,7 @@ struct DeviceArchitecture {
     GpuVendor gpu_vendor; // cuda or hip
     std::string target; // e.g. sm_120 on cuda, gfx942 on rocm
     int warp_size;
+    int multiprocessor_count = 0; // NVIDIA SMs or AMD CUs. Unknown for offline targets.
 };
 
 struct JitKey {
