@@ -86,7 +86,6 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   endif()
 endif()
 if (DMK_BUILD_TESTS)
-  enable_testing()
   set(DMK_TEST_SRC src/doctest.cpp)
 else()
   set(DMK_TEST_SRC)
@@ -175,12 +174,7 @@ if (DMK_GPU_OFFLOAD)
   add_library(dmk_jit_kernel OBJECT)
   target_include_directories(dmk_jit_kernel PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 
-  set(DMK_JIT_RUNTIME_SOURCES
-    src/gpu/jit/autotune.cpp
-    src/gpu/jit/jit_cache.cpp
-  )
-
-  # Shared by the host solver, device sources and standalone JIT tests.
+  # Shared by the host solver and device sources.
   add_library(dmk_gpu_backend INTERFACE)
   target_include_directories(dmk_gpu_backend INTERFACE ${PROJECT_SOURCE_DIR}/src)
   target_compile_definitions(dmk_gpu_backend INTERFACE DMK_GPU_OFFLOAD)
@@ -279,17 +273,6 @@ endif()
 if (DMK_GPU_OFFLOAD)
   target_link_libraries(dmk_jit_compiler PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
   target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
-
-  if (DMK_BUILD_TESTS)
-    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp
-      src/logger.cpp ${DMK_JIT_RUNTIME_SOURCES})
-    target_include_directories(test_jit_compiler PRIVATE ${DMK_INCLUDES})
-    target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler dmk_jit_kernel
-      doctest::doctest spdlog::spdlog_header_only ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
-    target_compile_options(test_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
-    target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
-    add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
-  endif()
 endif()
 
 find_package(BLAS REQUIRED)
@@ -435,7 +418,8 @@ if (DMK_GPU_OFFLOAD)
     src/gpu/pt/pw2proxy.cpp
     src/gpu/pt/launchers.cpp
     src/gpu/direct/direct_freespace.cpp
-    ${DMK_JIT_RUNTIME_SOURCES}
+    src/gpu/jit/autotune.cpp
+    src/gpu/jit/jit_cache.cpp
   )
   target_link_libraries(DMKOBJS_GPU PRIVATE dmk_internal)
   if (DMK_GPU_ESP)
@@ -562,6 +546,7 @@ configure_file(cmake/dmk.pc.in ${CMAKE_CURRENT_BINARY_DIR}/dmk.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dmk.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 if (DMK_BUILD_TESTS)
+  enable_testing()
   add_subdirectory(test)
 endif()
 
