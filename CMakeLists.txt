@@ -114,24 +114,24 @@ if (DMK_GPU_OFFLOAD)
   set(DMK_JIT_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
   # Root that embedded JIT source keys are relative to; feeds both the embed script and
   # DMK_JIT_SOURCE_DIR, which have to agree.
-  set(DMK_JIT_EMBED_ROOT "${PROJECT_SOURCE_DIR}/src/cuda")
+  set(DMK_JIT_EMBED_ROOT "${PROJECT_SOURCE_DIR}/src/gpu")
   configure_file(
-    ${PROJECT_SOURCE_DIR}/src/cuda/jit/dmk_jit_config.hpp.in
+    ${PROJECT_SOURCE_DIR}/src/gpu/jit/dmk_jit_config.hpp.in
     ${DMK_JIT_GENERATED_INCLUDE_DIR}/dmk_jit_config.hpp
     @ONLY
   )
 
   file(GLOB DMK_JIT_CU_SOURCES CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/src/cuda/*/jit_sources/*.cu")
+    "${PROJECT_SOURCE_DIR}/src/gpu/*/jit_sources/*.cu")
   file(GLOB DMK_JIT_HEADER_FILES CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/include/dmk/cuda/*_kernelargs.hpp")
+    "${PROJECT_SOURCE_DIR}/include/dmk/gpu/*_kernelargs.hpp")
   # Device-only headers a JIT source may include that are not kernel-arg structs.
-  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/cuda/bessel_device.hpp")
-  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/cuda/poly_evaluators_device.hpp")
+  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/gpu/bessel_device.hpp")
+  list(APPEND DMK_JIT_HEADER_FILES "${PROJECT_SOURCE_DIR}/include/dmk/gpu/poly_evaluators_device.hpp")
   set(DMK_JIT_EMBED_HEADERS "")
   foreach(hfile ${DMK_JIT_HEADER_FILES})
     get_filename_component(hname "${hfile}" NAME)
-    list(APPEND DMK_JIT_EMBED_HEADERS "dmk/cuda/${hname}=${hfile}")
+    list(APPEND DMK_JIT_EMBED_HEADERS "dmk/gpu/${hname}=${hfile}")
   endforeach()
   set(DMK_JIT_EMBEDDED_SOURCES "${DMK_JIT_GENERATED_INCLUDE_DIR}/dmk_jit_embedded_sources.cpp")
 
@@ -154,8 +154,8 @@ if (DMK_GPU_OFFLOAD)
   # Both compilers consume the embedded sources as strings from host C++.
   add_library(dmk_jit_compiler OBJECT
     ${DMK_JIT_EMBEDDED_SOURCES}
-    src/cuda/jit/jit_compiler_common.cpp
-    src/cuda/jit/jit_source_utils.cpp
+    src/gpu/jit/jit_compiler_common.cpp
+    src/gpu/jit/jit_source_utils.cpp
   )
   target_include_directories(dmk_jit_compiler
     PUBLIC ${PROJECT_SOURCE_DIR}/src
@@ -168,7 +168,7 @@ if (DMK_GPU_OFFLOAD)
   target_include_directories(dmk_jit_kernel PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 
   if (DMK_BUILD_TESTS)
-    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp src/cuda/jit/jit_cache.cpp)
+    add_executable(test_jit_compiler test/test_jit_compiler.cpp test/test_jit_pt.cpp src/gpu/jit/jit_cache.cpp)
     target_link_libraries(test_jit_compiler PRIVATE dmk_jit_compiler dmk_jit_kernel doctest::doctest)
     target_compile_definitions(test_jit_compiler PRIVATE DMK_TEST_${DMK_GPU_BACKEND})
     add_test(NAME test_jit_compiler COMMAND test_jit_compiler -nc)
@@ -180,11 +180,11 @@ if (DMK_GPU_OFFLOAD)
     set(HIP_PLATFORM amd)
     find_package(hip CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
     find_package(hiprtc CONFIG REQUIRED HINTS ENV ROCM_PATH /opt/rocm)
-    target_sources(dmk_jit_compiler PRIVATE src/cuda/jit/jit_compiler_hiprtc.cpp src/logger.cpp)
+    target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_hiprtc.cpp src/logger.cpp)
     target_link_libraries(dmk_jit_compiler PUBLIC hiprtc::hiprtc)
     target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
 
-    target_sources(dmk_jit_kernel PRIVATE src/cuda/jit/jit_kernel_hip.cpp)
+    target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_hip.cpp)
     target_compile_definitions(dmk_jit_kernel PUBLIC DMK_GPU_BACKEND_HIP)
     target_link_libraries(dmk_jit_kernel PUBLIC hip::host)
 
@@ -238,11 +238,11 @@ if (DMK_GPU_OFFLOAD)
     list(APPEND DMK_CXX_FLAGS "-DDMK_HAVE_NVTX")
   endif()
   list(APPEND DMK_CXX_FLAGS "-DDMK_GPU_OFFLOAD")
-  target_sources(dmk_jit_compiler PRIVATE src/cuda/jit/jit_compiler_nvrtc.cpp)
+  target_sources(dmk_jit_compiler PRIVATE src/gpu/jit/jit_compiler_nvrtc.cpp)
   target_link_libraries(dmk_jit_compiler PUBLIC CUDA::nvrtc PRIVATE ${DMK_OPENMP_TARGET} ${DMK_MPI_TARGET})
   target_compile_options(dmk_jit_compiler PRIVATE ${DMK_CXX_FLAGS})
 
-  target_sources(dmk_jit_kernel PRIVATE src/cuda/jit/jit_kernel_cuda.cpp)
+  target_sources(dmk_jit_kernel PRIVATE src/gpu/jit/jit_kernel_cuda.cpp)
   target_link_libraries(dmk_jit_kernel PUBLIC CUDA::cuda_driver CUDA::cudart)
 
   if (DMK_BUILD_TESTS)
@@ -255,8 +255,8 @@ if (DMK_GPU_OFFLOAD)
 endif()
 
 set(DMK_JIT_RUNTIME_SOURCES
-  src/cuda/jit/autotune.cpp
-  src/cuda/jit/jit_cache.cpp
+  src/gpu/jit/autotune.cpp
+  src/gpu/jit/jit_cache.cpp
 )
 
 find_package(BLAS REQUIRED)
@@ -368,32 +368,32 @@ add_library(dmk_bootstrap STATIC)
 target_link_libraries(dmk_bootstrap PUBLIC DMKOBJS_BOOTSTRAP)
 
 if (DMK_GPU_OFFLOAD)
-  # The shared GPU helpers include <cuda/runtime.hpp>.
+  # The shared GPU helpers include <gpu/runtime.hpp>.
   target_include_directories(dmk_internal INTERFACE ${PROJECT_SOURCE_DIR}/src)
   add_library(DMKOBJS_CUDA OBJECT
-              src/cuda/esp/esp_gpu.cpp
-              src/cuda/esp/short_range.cpp
-              src/cuda/esp/support.cpp
-              src/cuda/esp/sort.cu
-              src/cuda/pt/state.cpp
-              src/cuda/pt/tree.cpp
-              src/cuda/pt/direct.cpp
-              src/cuda/pt/upward.cpp
-              src/cuda/pt/tensorprod.cpp
-              src/cuda/pt/form_outgoing.cpp
-              src/cuda/pt/downward.cpp
-              src/cuda/pt/eval_targets.cpp
-              src/cuda/pt/self_correction.cpp
-              src/cuda/pt/proxy2pw.cpp
-              src/cuda/pt/pw2proxy.cpp
-              src/cuda/pt/launchers.cpp
-              src/cuda/direct/direct_freespace.cpp
-              src/cuda/device_tree.cu
-              src/cuda/pt/metadata.cu
+              src/gpu/esp/esp_gpu.cpp
+              src/gpu/esp/short_range.cpp
+              src/gpu/esp/support.cpp
+              src/gpu/esp/sort.cu
+              src/gpu/pt/state.cpp
+              src/gpu/pt/tree.cpp
+              src/gpu/pt/direct.cpp
+              src/gpu/pt/upward.cpp
+              src/gpu/pt/tensorprod.cpp
+              src/gpu/pt/form_outgoing.cpp
+              src/gpu/pt/downward.cpp
+              src/gpu/pt/eval_targets.cpp
+              src/gpu/pt/self_correction.cpp
+              src/gpu/pt/proxy2pw.cpp
+              src/gpu/pt/pw2proxy.cpp
+              src/gpu/pt/launchers.cpp
+              src/gpu/direct/direct_freespace.cpp
+              src/gpu/device_tree.cu
+              src/gpu/pt/metadata.cu
               ${DMK_JIT_RUNTIME_SOURCES}
               )
   # the one unit nvcc compiles; the rest is host-compiled with NVRTC-built kernels
-  set_source_files_properties(src/cuda/device_tree.cu src/cuda/pt/metadata.cu PROPERTIES LANGUAGE CUDA)
+  set_source_files_properties(src/gpu/device_tree.cu src/gpu/pt/metadata.cu PROPERTIES LANGUAGE CUDA)
   target_compile_options(DMKOBJS_CUDA PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>

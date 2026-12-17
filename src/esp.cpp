@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <dmk.h>
 #include <dmk/aot_kernels.hpp>
-#include <dmk/cuda/esp_gpu.hpp>
+#include <dmk/gpu/esp_gpu.hpp>
 #include <dmk/direct.hpp>
 #include <dmk/error.hpp>
 #include <dmk/esp.hpp>

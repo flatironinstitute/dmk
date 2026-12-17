@@ -3,13 +3,13 @@
 
 #include "jit_test_utils.hpp"
 
-#include <cuda/runtime.hpp>
-#include <cuda/jit/jit_cache.hpp>
-#include <cuda/jit/jit_compiler.hpp>
-#include <cuda/jit/jit_kernel.hpp>
-#include <cuda/jit/jit_source_utils.hpp>
-#include <dmk/cuda/direct_freespace_kernelargs.hpp>
-#include <dmk/cuda/self_correction_kernelargs.hpp>
+#include <gpu/runtime.hpp>
+#include <gpu/jit/jit_cache.hpp>
+#include <gpu/jit/jit_compiler.hpp>
+#include <gpu/jit/jit_kernel.hpp>
+#include <gpu/jit/jit_source_utils.hpp>
+#include <dmk/gpu/direct_freespace_kernelargs.hpp>
+#include <dmk/gpu/self_correction_kernelargs.hpp>
 
 #include <cmath>
 #include <string>

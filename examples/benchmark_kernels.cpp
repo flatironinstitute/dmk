@@ -28,8 +28,8 @@
 #include <vector>
 
 #ifdef DMK_GPU_OFFLOAD
-#include <cuda/runtime.hpp>
-#include <dmk/cuda/helpers.hpp>
+#include <gpu/runtime.hpp>
+#include <dmk/gpu/helpers.hpp>
 #endif
 
 #ifdef DMK_HAVE_MPI

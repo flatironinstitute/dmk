@@ -28,9 +28,9 @@
 #include <dmk/testing.hpp>
 
 #ifdef DMK_GPU_OFFLOAD
-#include <dmk/cuda/direct.hpp>
-#include <dmk/cuda/helpers.hpp>
-#include <dmk/cuda/pt/tree.hpp>
+#include <dmk/gpu/direct.hpp>
+#include <dmk/gpu/helpers.hpp>
+#include <dmk/gpu/pt/tree.hpp>
 // GPU point-tree evaluators join the handle variant; selected at create when
 // eval_path == DMK_EVAL_PATH_GPU.
 using pdmk_tree_variant =

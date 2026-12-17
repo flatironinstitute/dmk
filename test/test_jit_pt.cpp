@@ -2,11 +2,11 @@
 
 #include "jit_test_utils.hpp"
 
-#include <cuda/jit/jit_cache.hpp>
-#include <cuda/jit/jit_compiler.hpp>
-#include <cuda/jit/jit_source_utils.hpp>
-#include <cuda/pt/jit_preludes.hpp>
-#include <dmk/cuda/direct_kernelargs.hpp>
+#include <gpu/jit/jit_cache.hpp>
+#include <gpu/jit/jit_compiler.hpp>
+#include <gpu/jit/jit_source_utils.hpp>
+#include <gpu/pt/jit_preludes.hpp>
+#include <dmk/gpu/direct_kernelargs.hpp>
 
 #include <algorithm>
 #include <cmath>

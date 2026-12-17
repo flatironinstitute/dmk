@@ -2,7 +2,7 @@
 
 #include <doctest/doctest.h>
 
-#include <cuda/runtime.hpp>
+#include <gpu/runtime.hpp>
 
 #include <memory>
 
