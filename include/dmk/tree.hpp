@@ -687,7 +687,7 @@ struct DMKPtTree : public sctl::PtTree<Real, DIM> {
     sctl::Vector<Real> c2p;
     sctl::Vector<Real> p2c;
 
-    // node topology copied from the device tree by dmk::cuda::pt::Tree
+    // node topology copied from the device tree by dmk::gpu::pt::Tree
     sctl::Vector<sctl::Morton<DIM>> node_mid_host;
     sctl::Vector<typename sctl::Tree<DIM>::NodeAttr> node_attr_host;
     sctl::Vector<typename sctl::Tree<DIM>::NodeLists> node_lst_host;

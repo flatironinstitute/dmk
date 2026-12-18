@@ -1,4 +1,4 @@
-#ifdef DMK_GPU_OFFLOAD
+#ifdef DMK_GPU_ESP
 
 #include <array>
 #include <cmath>
@@ -275,4 +275,4 @@ TEST_CASE_GENERIC("[ESP GPU] 2D plans are rejected", 1) {
     CHECK_THROWS(dmk::esp_create_gpu_plan(&plan));
 }
 
-#endif // DMK_GPU_OFFLOAD
+#endif // DMK_GPU_ESP

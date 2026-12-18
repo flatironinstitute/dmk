@@ -14,10 +14,5 @@ endif()
 add_executable(benchmark_kernels benchmark_kernels.cpp)
 target_link_libraries(benchmark_kernels PRIVATE dmk dmk_internal)
 
-if (DMK_GPU_OFFLOAD)
-  target_compile_definitions(benchmark_kernels PRIVATE DMK_GPU_OFFLOAD)
-  target_link_libraries(benchmark_kernels PRIVATE ${DMK_GPU_TARGET})
-endif()
-
 add_executable(measure_error measure_error.cpp)
 target_link_libraries(measure_error PRIVATE dmk dmk_internal)

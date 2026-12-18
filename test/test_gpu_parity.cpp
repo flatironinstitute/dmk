@@ -11,9 +11,10 @@
 #include <string>
 #include <vector>
 
+#include <gpu/runtime.hpp>
 #include <dmk.h>
 #include <dmk/bessel.hpp>
-#include <dmk/cuda/helpers.hpp>
+#include <dmk/gpu/helpers.hpp>
 #include <dmk/direct.hpp>
 #include <dmk/omp_wrapper.hpp>
 #include <dmk/testing.hpp>
@@ -194,7 +195,7 @@ void parity_subcases(dmk_ikernel kernel, dmk_eval_type eval, const std::string &
 /// charges are the originals reversed, so a stale charge set fails the second reference.
 template <typename Real>
 void check_device_memory(double eps) {
-    using dmk::cuda_helpers::DeviceBuffer;
+    using dmk::gpu::helpers::DeviceBuffer;
     constexpr int n_dim = 3;
     constexpr int n_src = 20000;
     constexpr int n_trg = 20000;
@@ -243,8 +244,10 @@ void check_device_memory(double eps) {
                         std::string(pdmk_last_error_message()));
 
         std::vector<Real> pot_src(d_pot_src.size()), pot_trg(d_pot_trg.size());
-        DMK_CHECK_CUDA(cudaMemcpy(pot_src.data(), d_pot_src.data(), d_pot_src.size_bytes(), cudaMemcpyDeviceToHost));
-        DMK_CHECK_CUDA(cudaMemcpy(pot_trg.data(), d_pot_trg.data(), d_pot_trg.size_bytes(), cudaMemcpyDeviceToHost));
+        DMK_CHECK_GPU(dmk::gpu::gpuMemcpy(pot_src.data(), d_pot_src.data(), d_pot_src.size_bytes(),
+                                          dmk::gpu::gpuMemcpyDeviceToHost));
+        DMK_CHECK_GPU(dmk::gpu::gpuMemcpy(pot_trg.data(), d_pot_trg.data(), d_pot_trg.size_bytes(),
+                                          dmk::gpu::gpuMemcpyDeviceToHost));
 
         std::vector<double> ref_src, ref_trg;
         const std::vector<double> q_d = to_std(*q), no_normals;
@@ -345,7 +348,7 @@ void direct_parity_subcases(dmk_ikernel kernel, int n_dim, dmk_eval_type eval, c
 }
 
 /// 2D Yukawa is the only kernel carrying its own device transcendental
-/// (include/dmk/cuda/bessel_device.hpp). Comparing it against the CPU SIMD path alone would let a
+/// (include/dmk/gpu/bessel_device.hpp). Comparing it against the CPU SIMD path alone would let a
 /// shared coefficient-table error pass, so this uses a scalar host sum over dmk::bessel::k0.
 void check_yukawa_2d_against_host_bessel(double lambda) {
     constexpr int n_dim = 2;

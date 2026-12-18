@@ -2,6 +2,7 @@
 #include <dmk/direct.hpp>
 #include <dmk/omp_wrapper.hpp>
 #include <dmk/periodic_reference.hpp>
+#include <dmk/profiling.hpp>
 #include <dmk/util.hpp>
 #include <sctl.hpp>
 
@@ -27,9 +28,8 @@
 #include <vector>
 
 #ifdef DMK_GPU_OFFLOAD
-#include <cuda_profiler_api.h>
-#include <cuda_runtime.h>
-#include <dmk/cuda/helpers.hpp>
+#include <gpu/runtime.hpp>
+#include <dmk/gpu/helpers.hpp>
 #endif
 
 #ifdef DMK_HAVE_MPI
@@ -236,10 +236,10 @@ double l2_rel_err_gauged(const std::vector<Real> &a, const std::vector<Real> &b)
 // ---------------------------------------------------------------------------
 
 #ifdef DMK_GPU_OFFLOAD
-// Bound before the first CUDA call, which would otherwise open device 0. -1 picks by node-local rank.
+// Bind before the first GPU call, which would otherwise open device 0. -1 picks by node-local rank.
 int bind_gpu(int requested) {
     int n_dev = 0;
-    DMK_CHECK_CUDA(cudaGetDeviceCount(&n_dev));
+    DMK_CHECK_GPU(dmk::gpu::gpuGetDeviceCount(&n_dev));
     int dev = requested;
     if (dev < 0) {
         int local_rank = 0;
@@ -251,7 +251,7 @@ int bind_gpu(int requested) {
 #endif
         dev = local_rank % n_dev;
     }
-    DMK_CHECK_CUDA(cudaSetDevice(dev));
+    DMK_CHECK_GPU(dmk::gpu::gpuSetDevice(dev));
     return dev;
 }
 #endif
@@ -263,10 +263,10 @@ bool pin_host_buffer([[maybe_unused]] std::vector<Real> &buf, bool enable) {
     if (!enable || buf.empty())
         return false;
 #ifdef DMK_GPU_OFFLOAD
-    const cudaError_t rc = cudaHostRegister(buf.data(), buf.size() * sizeof(Real), cudaHostRegisterDefault);
-    if (rc == cudaSuccess)
+    const auto rc = dmk::gpu::gpuHostRegister(buf.data(), buf.size() * sizeof(Real), dmk::gpu::gpuHostRegisterDefault);
+    if (rc == dmk::gpu::gpuSuccess)
         return true;
-    std::cerr << "warning: cudaHostRegister failed (" << cudaGetErrorString(rc) << "), continuing unpinned\n";
+    std::cerr << "warning: gpuHostRegister failed (" << dmk::gpu::gpuGetErrorString(rc) << "), continuing unpinned\n";
 #else
     std::cerr << "warning: --pin needs a DMK_GPU_OFFLOAD build, continuing unpinned\n";
 #endif
@@ -277,7 +277,7 @@ template <typename Real>
 void unpin_host_buffer([[maybe_unused]] std::vector<Real> &buf, [[maybe_unused]] bool pinned) {
 #ifdef DMK_GPU_OFFLOAD
     if (pinned)
-        cudaHostUnregister(buf.data());
+        dmk::gpu::helpers::warn_on_gpu_error(dmk::gpu::gpuHostUnregister(buf.data()), "gpuHostUnregister");
 #endif
 }
 
@@ -849,19 +849,15 @@ void print_error_distribution(const std::string &label, const PointErrors &e, st
     os << "\n";
 }
 
-// Bracket the timed loop on the GPU path, so `nsys/ncu -c cudaProfilerApi` excludes setup and warmup.
-void profiler_start([[maybe_unused]] const Config &cfg) {
-#ifdef DMK_GPU_OFFLOAD
+// Capture just the timed loop with nsys -c cudaProfilerApi or rocprofv3 --selected-regions.
+void profiler_start(const Config &cfg) {
     if (cfg.eval_path == DMK_EVAL_PATH_GPU)
-        cudaProfilerStart();
-#endif
+        dmk::profiling::start();
 }
 
-void profiler_stop([[maybe_unused]] const Config &cfg) {
-#ifdef DMK_GPU_OFFLOAD
+void profiler_stop(const Config &cfg) {
     if (cfg.eval_path == DMK_EVAL_PATH_GPU)
-        cudaProfilerStop();
-#endif
+        dmk::profiling::stop();
 }
 
 // Setup shared by the DMK and DIRECT benchmarks: per-rank inputs (optionally page-locked), the
@@ -894,7 +890,7 @@ struct BenchProblem {
 
         generate_local<Real>(cfg.n_dim, charge_dim, cfg.n_src, cfg.n_trg, cfg.dist, r_src, r_trg, charges, normals,
                              cfg.seed, cfg.use_periodic, cfg.equal_charges, rank, np);
-        // Page-lock after generation: the buffers must exist before cudaHostRegister sees them.
+        // Page-lock after generation: the buffers must exist before gpuHostRegister sees them.
         pin_r_src = std::make_unique<PinnedBuffer<Real>>(r_src, cfg.pin_host);
         pin_r_trg = std::make_unique<PinnedBuffer<Real>>(r_trg, cfg.pin_host);
         pin_charges = std::make_unique<PinnedBuffer<Real>>(charges, cfg.pin_host);
@@ -1007,7 +1003,7 @@ void run_dmk_benchmark(Config cfg) {
     const Real *r_src = pb.r_src.data(), *r_trg = pb.with_trg ? pb.r_trg.data() : nullptr;
     const Real *charges = pb.charges.data(), *normals = pb.normals.data();
 #ifdef DMK_GPU_OFFLOAD
-    dmk::cuda_helpers::DeviceBuffer<Real> d_r_src, d_r_trg, d_charges, d_normals;
+    dmk::gpu::helpers::DeviceBuffer<Real> d_r_src, d_r_trg, d_charges, d_normals;
     if (cfg.device_arrays) {
         pb.params.memory_space = DMK_MEMORY_DEVICE;
         d_r_src.upload(pb.r_src.data(), pb.r_src.size());
@@ -1162,7 +1158,7 @@ void run_dmk_benchmark(Config cfg) {
     PotBuffers<Real> pot(cfg, pb);
     Real *pot_src = pot.src.data(), *pot_trg = pb.n_trg_per_rank > 0 ? pot.trg.data() : nullptr;
 #ifdef DMK_GPU_OFFLOAD
-    dmk::cuda_helpers::DeviceBuffer<Real> d_pot_src, d_pot_trg;
+    dmk::gpu::helpers::DeviceBuffer<Real> d_pot_src, d_pot_trg;
     if (cfg.device_arrays) {
         d_pot_src.resize(pot.src.size());
         d_pot_trg.resize(pot.trg.size());
@@ -1176,11 +1172,11 @@ void run_dmk_benchmark(Config cfg) {
         const double dt = run_dmk<Real>(tree, pot_src, pot_trg);
 #ifdef DMK_GPU_OFFLOAD
         if (cfg.device_arrays) {
-            DMK_CHECK_CUDA(
-                cudaMemcpy(pot.src.data(), d_pot_src.data(), d_pot_src.size_bytes(), cudaMemcpyDeviceToHost));
+            DMK_CHECK_GPU(dmk::gpu::gpuMemcpy(pot.src.data(), d_pot_src.data(), d_pot_src.size_bytes(),
+                                              dmk::gpu::gpuMemcpyDeviceToHost));
             if (d_pot_trg.size())
-                DMK_CHECK_CUDA(
-                    cudaMemcpy(pot.trg.data(), d_pot_trg.data(), d_pot_trg.size_bytes(), cudaMemcpyDeviceToHost));
+                DMK_CHECK_GPU(dmk::gpu::gpuMemcpy(pot.trg.data(), d_pot_trg.data(), d_pot_trg.size_bytes(),
+                                                  dmk::gpu::gpuMemcpyDeviceToHost));
         }
 #endif
         const TimingResult t = make_timing(dt, n_src + n_trg, pb.n_src_per_rank + pb.n_trg_per_rank, pb.n_threads);
